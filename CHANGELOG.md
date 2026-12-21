@@ -5,6 +5,7 @@ All notable changes are listed here. Each GitHub release is also posted to the
 
 ## Unreleased
 
+- Contain Support, a separate ticket bot: panel with categories, a short form, private numbered threads, claim, add, remove and close, and a metadata-only ticket log. No privileged intents, 30-day retention.
 - Compromised-account response: cross-channel spam detection, timeout, cleanup, recovery DM and moderator alert.
 - `/honeypot` trap channel: `set` creates the channel and posts the notice, `off` deletes it. Whoever writes there is deleted, told why by DM and kicked. Contain now asks for Kick Members and Manage Channels.
 - `/incident` no longer fails on audit-log entries without a target.

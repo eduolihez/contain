@@ -22,6 +22,20 @@ happened afterwards.
 **Forensics for moderators**
 - `/incident member:@user` (moderators only, reply visible only to you) builds a timeline from the audit log and Contain's own incident log. It needs the View Audit Log permission and reads the audit log live; nothing from it is stored.
 
+## Contain Support
+
+A second, separate bot for the support server. Members pick a category in the
+ticket panel, fill in a short form and get a private thread with the staff.
+Anyone on the staff roles can claim, add people to or close it. Closing locks
+the thread and writes a metadata-only line (ticket number, category, who opened
+and closed it, how long it took) to the ticket log.
+
+- Commands: `/ticket panel`, `/ticket close`, `/ticket claim`, `/ticket add`, `/ticket remove`.
+- One open ticket per person, with a 60-second cooldown after closing.
+- No privileged intents. It stores ticket metadata for 30 days and never the subject or messages.
+- Run it with `python -m contain_support`. It reads `SUPPORT_DISCORD_TOKEN`, `SUPPORT_STAFF_ROLE_IDS` and `TICKET_LOG_CHANNEL_ID` from the environment.
+- Invite it with the permissions in `contain_support/permissions.py`: view channels, send messages (also in threads), create private threads, manage threads, embed links and read history.
+
 ## How detection works
 
 If one member posts the same message in 3 or more channels within 60 seconds, Contain times them out for an hour, deletes the copies, DMs them recovery steps and alerts your moderators. Bots, webhooks and members who can moderate are never touched.

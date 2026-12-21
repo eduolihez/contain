@@ -206,3 +206,12 @@ def test_honeypot_off_when_channel_was_already_deleted():
     assert asyncio.run(remove_honeypot(g, store)) is True
     assert store.honeypot_channel(1) is None
     assert asyncio.run(remove_honeypot(g, store)) is False
+
+
+def test_bot_shows_a_watching_status():
+    import discord
+
+    from contain.bot import build_presence
+
+    a = build_presence()
+    assert a.type is discord.ActivityType.watching and a.name == "for compromised accounts"

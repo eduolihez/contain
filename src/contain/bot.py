@@ -161,10 +161,16 @@ def build_intents() -> discord.Intents:
     return intents
 
 
+def build_presence() -> discord.Activity:
+    """The status line under the bot's name: "Watching for compromised accounts"."""
+    return discord.Activity(type=discord.ActivityType.watching, name="for compromised accounts")
+
+
 def build_client(config: Config) -> discord.Client:
     # message_content is privileged: Contain hashes text in memory to compare messages and
     # never stores it.
-    client = discord.Client(intents=build_intents())
+    client = discord.Client(
+        intents=build_intents(), activity=build_presence(), status=discord.Status.online)
     tree = app_commands.CommandTree(client)
     detector = SpamDetector()
     store = Store("data/contain.db")

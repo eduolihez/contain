@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 from datetime import UTC, datetime
 
 import discord
@@ -18,6 +19,10 @@ from contain_support.tickets import (
 
 DETAILS_MAX = 1500
 AMBER = 0xFBBF24
+GREY = 0x6B7280
+GREEN = 0x34D399
+
+log = logging.getLogger("contain_support")
 
 
 def opening_embed(
@@ -111,42 +116,101 @@ async def open_ticket(
     return thread, None
 
 
+def _with_status(message, status: str, *, colour: int):
+    """Copy of the opening embed with its Status field and colour replaced."""
+    if message is None or not message.embeds:
+        return None
+    embed = message.embeds[0].copy()
+    embed.colour = colour
+    for index, field in enumerate(embed.fields):
+        if field.name == "Status":
+            embed.set_field_at(index, name="Status", value=status, inline=field.inline)
+            break
+    return embed
+
+
+async def _refresh_opening(message, status: str, *, colour: int, keep_controls) -> None:
+    embed = _with_status(message, status, colour=colour)
+    if embed is None:
+        return
+    kwargs = {"embed": embed}
+    if keep_controls is None:
+        kwargs["view"] = None
+    try:
+        await message.edit(**kwargs)
+    except discord.HTTPException as exc:
+        log.warning("Could not update the opening message: %s", exc)
+
+
 async def close_ticket(
-    *, store: TicketStore, thread, closed_by, now: float, log_channel, reason: str | None = None
+    *, store: TicketStore, thread, closed_by, now: float, log_channel,
+    reason: str | None = None, opening_message=None,
 ) -> bool:
     row = store.close_ticket(thread.id, closed_by=closed_by.id, closed_at=now)
     if row is None:
         return False
-    notice = f"Ticket closed by {closed_by.mention}."
-    if reason:
-        notice += f"\nReason: {reason.strip()[:500]}"
+    lasted = format_duration(now - row["opened_at"])
+    notice = discord.Embed(
+        title=f"Ticket #{row['number']:04d} closed",
+        description="Thanks for reaching out. This thread is now locked and archived.",
+        colour=GREY,
+        timestamp=datetime.fromtimestamp(now, tz=UTC),
+    )
+    notice.add_field(name="Closed by", value=closed_by.mention, inline=True)
+    notice.add_field(name="Open for", value=lasted, inline=True)
+    if reason and reason.strip():
+        notice.add_field(name="Reason", value=reason.strip()[:500], inline=False)
+    notice.set_footer(text="Need more help? Open a new ticket from the support panel.")
     try:
-        await thread.send(notice, allowed_mentions=discord.AllowedMentions.none())
-    except discord.HTTPException:
-        pass
+        await thread.send(embed=notice, allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException as exc:
+        log.warning("Could not post the closing notice in thread %s: %s", thread.id, exc)
+
+    await _refresh_opening(opening_message, "Closed", colour=GREY, keep_controls=None)
+
     if log_channel is not None:
-        entry = (
-            f"Ticket #{row['number']:04d} ({row['category']}) opened by <@{row['user_id']}>, "
-            f"closed by <@{closed_by.id}> after {format_duration(now - row['opened_at'])}."
+        entry = discord.Embed(
+            title=f"Ticket #{row['number']:04d} closed",
+            colour=GREY,
+            timestamp=datetime.fromtimestamp(now, tz=UTC),
         )
+        entry.add_field(name="Category", value=row["category"], inline=True)
+        entry.add_field(name="Opened by", value=f"<@{row['user_id']}>", inline=True)
+        entry.add_field(name="Closed by", value=f"<@{closed_by.id}>", inline=True)
+        entry.add_field(
+            name="Handled by",
+            value=f"<@{row['claimed_by']}>" if row["claimed_by"] else "Nobody claimed it",
+            inline=True,
+        )
+        entry.add_field(name="Open for", value=lasted, inline=True)
+        entry.set_footer(text="Metadata only. No ticket content is stored.")
         try:
-            await log_channel.send(entry, allowed_mentions=discord.AllowedMentions.none())
-        except discord.HTTPException:
-            pass
+            await log_channel.send(embed=entry, allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException as exc:
+            log.warning("Could not write to the ticket log channel: %s", exc)
+
     try:
         await thread.edit(archived=True, locked=True)
-    except discord.HTTPException:
-        pass
+    except discord.HTTPException as exc:
+        log.warning("Could not lock thread %s (%s); trying to archive only", thread.id, exc)
+        try:
+            await thread.edit(archived=True)
+        except discord.HTTPException as exc2:
+            log.warning("Could not archive thread %s: %s. Give the bot Manage Threads.",
+                        thread.id, exc2)
     return True
 
 
-async def claim_ticket(*, store: TicketStore, thread, staff) -> bool:
+async def claim_ticket(*, store: TicketStore, thread, staff, opening_message=None) -> bool:
     if not store.claim(thread.id, staff_id=staff.id):
         return False
-    await thread.send(
-        f"{staff.mention} is handling this ticket.",
-        allowed_mentions=discord.AllowedMentions.none(),
+    embed = discord.Embed(
+        description=f"{staff.mention} has taken this ticket and will reply here.",
+        colour=GREEN,
     )
+    await thread.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+    await _refresh_opening(
+        opening_message, f"Claimed by {staff.mention}", colour=AMBER, keep_controls=True)
     return True
 
 

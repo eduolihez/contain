@@ -143,12 +143,18 @@ def test_close_archives_locks_and_logs_metadata_only():
                               now=1000.0 + 3 * 3600, log_channel=log, reason="solved"))
     assert closed is True
     assert thread.edits == [{"archived": True, "locked": True}]
-    entry, kwargs = log.sent[0]
-    assert "#0001" in entry and "Setup" in entry and "<@10>" in entry and "<@77>" in entry
-    assert "3h" in entry
-    assert "secret subject" not in entry and "private details" not in entry
-    assert "solved" not in entry
+    _, kwargs = log.sent[0]
+    entry = kwargs["embed"]
+    values = {f.name: f.value for f in entry.fields}
+    assert entry.title == "Ticket #0001 closed"
+    assert values["Category"] == "Setup" and values["Opened by"] == "<@10>"
+    assert values["Closed by"] == "<@77>" and values["Open for"] == "3h"
+    text = " ".join([entry.title or "", *values.values()])
+    assert "secret subject" not in text and "private details" not in text
+    assert "solved" not in text
     assert kwargs["allowed_mentions"].users is False
+    notice = thread.sent[-1][1]["embed"]
+    assert {f.name: f.value for f in notice.fields}["Reason"] == "solved"
 
 
 def test_close_twice_is_a_no_op():
@@ -171,7 +177,7 @@ def test_claim_records_staff_and_announces_it():
     thread, _ = do_open(store, channel, FakeUser(10))
     assert run(claim_ticket(store=store, thread=thread, staff=FakeUser(77)))
     assert store.by_thread(thread.id)["claimed_by"] == 77
-    assert "<@77>" in thread.sent[-1][0]
+    assert "<@77>" in thread.sent[-1][1]["embed"].description
     assert not run(claim_ticket(store=store, thread=FakeThread(1), staff=FakeUser(77)))
 
 
@@ -271,3 +277,48 @@ def test_deleted_thread_closes_the_row():
     thread, _ = do_open(store, channel, FakeUser(10))
     assert store.close_ticket(thread.id, closed_by=0, closed_at=2000.0) is not None
     assert store.open_for_user(1, 10) is None
+
+
+class FakeMessage:
+    def __init__(self, embed):
+        self.embeds = [embed]
+        self.edits = []
+
+    async def edit(self, **kwargs):
+        self.edits.append(kwargs)
+
+
+def test_close_updates_the_opening_message_and_removes_its_buttons():
+    store, channel = TicketStore(":memory:"), FakeChannel()
+    thread, _ = do_open(store, channel, FakeUser(10))
+    opening = FakeMessage(thread.sent[0][1]["embed"])
+    run(close_ticket(store=store, thread=thread, closed_by=FakeUser(5), now=2000.0,
+                     log_channel=None, opening_message=opening))
+    edit = opening.edits[0]
+    assert edit["view"] is None
+    assert {f.name: f.value for f in edit["embed"].fields}["Status"] == "Closed"
+
+
+def test_claim_updates_the_status_on_the_opening_message():
+    store, channel = TicketStore(":memory:"), FakeChannel()
+    thread, _ = do_open(store, channel, FakeUser(10))
+    opening = FakeMessage(thread.sent[0][1]["embed"])
+    run(claim_ticket(store=store, thread=thread, staff=FakeUser(77), opening_message=opening))
+    edit = opening.edits[0]
+    assert "view" not in edit
+    assert {f.name: f.value for f in edit["embed"].fields}["Status"] == "Claimed by <@77>"
+
+
+def test_close_falls_back_to_archive_only_when_locking_is_refused():
+    store, channel = TicketStore(":memory:"), FakeChannel()
+    thread, _ = do_open(store, channel, FakeUser(10))
+
+    async def edit(**kwargs):
+        thread.edits.append(kwargs)
+        if kwargs.get("locked"):
+            raise discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "no")
+
+    thread.edit = edit
+    assert run(close_ticket(store=store, thread=thread, closed_by=FakeUser(5), now=2000.0,
+                            log_channel=None))
+    assert thread.edits == [{"archived": True, "locked": True}, {"archived": True}]

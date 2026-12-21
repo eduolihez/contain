@@ -21,8 +21,8 @@ from contain_support.store import TicketStore
 from contain_support.tickets import CATEGORIES
 
 AMBER = 0xFBBF24
-NOT_A_TICKET = "This command only works inside a ticket thread."
-STAFF_ONLY = "Only staff can do that."
+NOT_A_TICKET = "This only works inside an open ticket thread."
+STAFF_ONLY = "Only the support team can do that."
 
 
 def is_staff(member, staff_role_ids: tuple[int, ...]) -> bool:
@@ -122,19 +122,21 @@ class TicketControls(discord.ui.View):
             await interaction.response.send_message(STAFF_ONLY, ephemeral=True)
             return
         ok = await claim_ticket(store=self.rt.store, thread=interaction.channel,
-                                staff=interaction.user)
+                                staff=interaction.user, opening_message=interaction.message)
         if not ok:
             await interaction.response.send_message(NOT_A_TICKET, ephemeral=True)
             return
-        await interaction.response.send_message("Claimed.", ephemeral=True)
+        await interaction.response.send_message("You took this ticket.", ephemeral=True)
 
     @discord.ui.button(label="Close", style=discord.ButtonStyle.danger,
                        custom_id="support:close")
     async def close(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await _close(self.rt, interaction, reason=None)
+        await _close(self.rt, interaction, reason=None, opening=interaction.message)
 
 
-async def _close(rt: Runtime, interaction: discord.Interaction, *, reason: str | None) -> None:
+async def _close(
+    rt: Runtime, interaction: discord.Interaction, *, reason: str | None, opening=None
+) -> None:
     ticket = rt.store.by_thread(interaction.channel.id)
     if ticket is None or ticket["status"] != "open":
         await interaction.response.send_message(NOT_A_TICKET, ephemeral=True)
@@ -142,11 +144,13 @@ async def _close(rt: Runtime, interaction: discord.Interaction, *, reason: str |
     if not can_close(interaction.user, ticket, rt.config.staff_role_ids):
         await interaction.response.send_message(STAFF_ONLY, ephemeral=True)
         return
-    await interaction.response.send_message("Closing the ticket.", ephemeral=True)
+    await interaction.response.defer(ephemeral=True)
     await close_ticket(
         store=rt.store, thread=interaction.channel, closed_by=interaction.user,
         now=time.time(), log_channel=rt.log_channel(interaction.guild), reason=reason,
+        opening_message=opening,
     )
+    await interaction.followup.send("Ticket closed.", ephemeral=True)
 
 
 def build_client(config: SupportConfig, *, db_path: str = "data/support.db") -> discord.Client:
@@ -194,7 +198,7 @@ def build_client(config: SupportConfig, *, db_path: str = "data/support.db") -> 
         ok = await claim_ticket(store=rt.store, thread=interaction.channel,
                                 staff=interaction.user)
         await interaction.response.send_message(
-            "Claimed." if ok else NOT_A_TICKET, ephemeral=True)
+            "You took this ticket." if ok else NOT_A_TICKET, ephemeral=True)
 
     @ticket.command(name="add", description="Add someone to this ticket (staff).")
     @app_commands.describe(member="Who to add")
@@ -204,7 +208,7 @@ def build_client(config: SupportConfig, *, db_path: str = "data/support.db") -> 
             return
         ok = await add_member(store=rt.store, thread=interaction.channel, user=member)
         await interaction.response.send_message(
-            f"Added {member.display_name}." if ok else NOT_A_TICKET, ephemeral=True)
+            f"Added {member.mention} to this ticket." if ok else NOT_A_TICKET, ephemeral=True)
 
     @ticket.command(name="remove", description="Remove someone from this ticket (staff).")
     @app_commands.describe(member="Who to remove")
@@ -214,7 +218,7 @@ def build_client(config: SupportConfig, *, db_path: str = "data/support.db") -> 
             return
         ok = await remove_member(store=rt.store, thread=interaction.channel, user=member)
         await interaction.response.send_message(
-            f"Removed {member.display_name}." if ok else NOT_A_TICKET, ephemeral=True)
+            f"Removed {member.mention} from this ticket." if ok else NOT_A_TICKET, ephemeral=True)
 
     tree.add_command(ticket)
 

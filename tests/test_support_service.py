@@ -88,7 +88,12 @@ def test_opening_message_mentions_only_the_user_and_staff_roles():
     store, channel = TicketStore(":memory:"), FakeChannel()
     thread, _ = do_open(store, channel, FakeUser(10), subject="@everyone help")
     content, kwargs = thread.sent[0]
-    assert "<@10>" in content and "<@&5>" in content and "Setup" in content
+    assert "<@10>" in content and "<@&5>" in content
+    embed = kwargs["embed"]
+    assert embed.title == "Ticket #0001 · Setup"
+    assert embed.colour.value == 0xFBBF24
+    assert "help" in embed.description and "It does nothing." in embed.description
+    assert {f.name for f in embed.fields} >= {"Opened by", "What happens next", "Security"}
     allowed = kwargs["allowed_mentions"]
     assert allowed.everyone is False
     assert [u.id for u in allowed.users] == [10]

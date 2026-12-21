@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+from datetime import UTC, datetime
 
 import discord
 
@@ -16,6 +17,38 @@ from contain_support.tickets import (
 )
 
 DETAILS_MAX = 1500
+AMBER = 0xFBBF24
+
+
+def opening_embed(
+    *, number: int, category: str, subject: str, details: str, user, now: float
+) -> discord.Embed:
+    """The first message in a ticket thread: what was asked and what happens next."""
+    embed = discord.Embed(
+        title=f"Ticket #{number:04d} · {category}",
+        description=f"**{subject}**\n\n>>> {details.strip()[:DETAILS_MAX]}",
+        colour=AMBER,
+        timestamp=datetime.fromtimestamp(now, tz=UTC),
+    )
+    embed.add_field(name="Opened by", value=user.mention, inline=True)
+    embed.add_field(name="Category", value=category, inline=True)
+    embed.add_field(name="Status", value="Open · waiting for staff", inline=True)
+    embed.add_field(
+        name="What happens next",
+        value=(
+            "1. A staff member claims this ticket and replies here.\n"
+            "2. Add anything that helps: screenshots, error messages, what you already tried.\n"
+            "3. Press **Close** once your issue is solved."
+        ),
+        inline=False,
+    )
+    embed.add_field(
+        name="Security",
+        value="Never post bot tokens, passwords or private keys. Staff will never ask for them.",
+        inline=False,
+    )
+    embed.set_footer(text="Contain Support · Only you and staff can see this thread")
+    return embed
 
 
 async def open_ticket(
@@ -62,12 +95,12 @@ async def open_ticket(
 
     store.set_thread(guild_id, number, thread_id=thread.id)
     staff = " ".join(f"<@&{role_id}>" for role_id in staff_role_ids)
-    body = (
-        f"{user.mention} {staff}".rstrip()
-        + f"\n**{category}** · {subject}\n\n{details.strip()[:DETAILS_MAX]}\n\n"
-        "Staff will reply here. Use the buttons to claim or close this ticket."
-    )
+    body = f"{user.mention} {staff}".rstrip()
     kwargs = {
+        "embed": opening_embed(
+            number=number, category=category, subject=subject, details=details,
+            user=user, now=now,
+        ),
         "allowed_mentions": discord.AllowedMentions(
             everyone=False, users=[user], roles=[discord.Object(id=r) for r in staff_role_ids]
         )

@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import io
 import logging
+import re
+from dataclasses import dataclass
+from dataclasses import field as dc_field
 from datetime import UTC, datetime
 
 import discord
@@ -16,11 +21,19 @@ from contain_support.tickets import (
     parse_category,
     thread_name,
 )
+from contain_support.transcript import (
+    MAX_MESSAGES,
+    attachment_names,
+    fit_transcript,
+    line_from_message,
+)
 
 DETAILS_MAX = 1500
 AMBER = 0xFBBF24
 GREY = 0x6B7280
 GREEN = 0x34D399
+UPLOAD_LIMIT = 8 * 1024 * 1024  # below Discord's 10 MiB floor for every server
+DELETE_DELAY = 5.0  # seconds the closing notice stays up before the thread goes
 
 log = logging.getLogger("contain_support")
 
@@ -52,7 +65,8 @@ def opening_embed(
         value="Never post bot tokens, passwords or private keys. Staff will never ask for them.",
         inline=False,
     )
-    embed.set_footer(text="Contain Support · Only you and staff can see this thread")
+    embed.set_footer(text="Contain Support · Only you and staff can see this thread. "
+                          "Staff keep a copy when it closes.")
     return embed
 
 
@@ -142,53 +156,87 @@ async def _refresh_opening(message, status: str, *, colour: int, keep_controls) 
         log.warning("Could not update the opening message: %s", exc)
 
 
-async def close_ticket(
-    *, store: TicketStore, thread, closed_by, now: float, log_channel,
-    reason: str | None = None, opening_message=None,
-) -> bool:
-    row = store.close_ticket(thread.id, closed_by=closed_by.id, closed_at=now)
-    if row is None:
-        return False
-    lasted = format_duration(now - row["opened_at"])
-    notice = discord.Embed(
-        title=f"Ticket #{row['number']:04d} closed",
-        description="Thanks for reaching out. This thread is now locked and archived.",
-        colour=GREY,
-        timestamp=datetime.fromtimestamp(now, tz=UTC),
-    )
-    notice.add_field(name="Closed by", value=closed_by.mention, inline=True)
-    notice.add_field(name="Open for", value=lasted, inline=True)
-    if reason and reason.strip():
-        notice.add_field(name="Reason", value=reason.strip()[:500], inline=False)
-    notice.set_footer(text="Need more help? Open a new ticket from the support panel.")
+@dataclass
+class _Copy:
+    """What close_ticket could read from the thread before deleting it."""
+
+    file: discord.File | None
+    problem: str | None = None  # why the copy is not complete, if it isn't
+    attachments: list = dc_field(default_factory=list)  # (discord.Attachment, saved name)
+
+
+async def _read_transcript(thread, ticket: dict, guild, max_bytes: int) -> _Copy:
+    """The thread as an in-memory HTML file, plus the attachments still to copy."""
     try:
-        await thread.send(embed=notice, allowed_mentions=discord.AllowedMentions.none())
+        messages = [m async for m in thread.history(limit=MAX_MESSAGES + 1, oldest_first=True)]
     except discord.HTTPException as exc:
-        log.warning("Could not post the closing notice in thread %s: %s", thread.id, exc)
+        log.warning("Could not read thread %s for its transcript: %s", thread.id, exc)
+        return _Copy(None, "the thread could not be read")
+    capped = len(messages) > MAX_MESSAGES
+    messages = messages[:MAX_MESSAGES]
+    lines = [line_from_message(m) for m in messages]
+    data, kept = fit_transcript(
+        ticket=ticket, thread_name=thread.name or "", guild_name=getattr(guild, "name", ""),
+        lines=lines, max_bytes=max_bytes, capped=capped,
+    )
+    slug = re.sub(r"[^a-z0-9-]", "", (thread.name or "").lower()) or f"ticket-{ticket['number']:04d}"
+    file = discord.File(io.BytesIO(data), filename=f"{slug}.html",
+                        description=f"Transcript of ticket #{ticket['number']:04d}")
+    if capped or kept < len(lines):
+        return _Copy(file, "the thread was too long to copy in full")
+    attachments = [a for m in messages for a in m.attachments]
+    if any(a.size > max_bytes for a in attachments):
+        return _Copy(file, "some attachments are too large to copy")
+    return _Copy(file, None, list(zip(attachments, attachment_names(lines), strict=True)))
 
-    await _refresh_opening(opening_message, "Closed", colour=GREY, keep_controls=None)
 
-    if log_channel is not None:
-        entry = discord.Embed(
-            title=f"Ticket #{row['number']:04d} closed",
-            colour=GREY,
-            timestamp=datetime.fromtimestamp(now, tz=UTC),
-        )
-        entry.add_field(name="Category", value=row["category"], inline=True)
-        entry.add_field(name="Opened by", value=f"<@{row['user_id']}>", inline=True)
-        entry.add_field(name="Closed by", value=f"<@{closed_by.id}>", inline=True)
-        entry.add_field(
-            name="Handled by",
-            value=f"<@{row['claimed_by']}>" if row["claimed_by"] else "Nobody claimed it",
-            inline=True,
-        )
-        entry.add_field(name="Open for", value=lasted, inline=True)
-        entry.set_footer(text="Metadata only. No ticket content is stored.")
+async def _log_entry(log_channel, entry: discord.Embed, transcript) -> bool:
+    kwargs = {"embed": entry, "allowed_mentions": discord.AllowedMentions.none()}
+    if transcript is not None:
+        kwargs["file"] = transcript
+    try:
+        await log_channel.send(**kwargs)
+    except discord.HTTPException as exc:
+        log.warning("Could not write to the ticket log channel: %s", exc)
+        return False
+    return True
+
+
+def _batches(attachments: list, max_bytes: int) -> list[list]:
+    """Group attachments into messages of at most 10 files and max_bytes in total."""
+    batches, size = [], 0
+    for item in attachments:
+        if not batches or len(batches[-1]) == 10 or size + item[0].size > max_bytes:
+            batches.append([])
+            size = 0
+        batches[-1].append(item)
+        size += item[0].size
+    return batches
+
+
+async def _upload_attachments(log_channel, number: int, attachments: list, max_bytes: int) -> bool:
+    """Copy the thread's attachments into the log, one batch in memory at a time."""
+    batches = _batches(attachments, max_bytes)
+    for i, batch in enumerate(batches, start=1):
         try:
-            await log_channel.send(embed=entry, allowed_mentions=discord.AllowedMentions.none())
+            files = [await a.to_file(filename=name) for a, name in batch]
+            await log_channel.send(
+                f"Attachments from ticket #{number:04d} ({i}/{len(batches)})",
+                files=files, allowed_mentions=discord.AllowedMentions.none(),
+            )
         except discord.HTTPException as exc:
-            log.warning("Could not write to the ticket log channel: %s", exc)
+            log.warning("Could not copy the attachments of ticket #%04d: %s", number, exc)
+            with contextlib.suppress(discord.HTTPException):
+                await log_channel.send(
+                    f"Some attachments from ticket #{number:04d} could not be copied here, "
+                    "so its thread was archived instead of deleted.",
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            return False
+    return True
 
+
+async def _archive(thread) -> None:
     try:
         await thread.edit(archived=True, locked=True)
     except discord.HTTPException as exc:
@@ -198,7 +246,104 @@ async def close_ticket(
         except discord.HTTPException as exc2:
             log.warning("Could not archive thread %s: %s. Give the bot Manage Threads.",
                         thread.id, exc2)
-    return True
+
+
+async def close_ticket(
+    *, store: TicketStore, thread, closed_by, now: float, log_channel,
+    reason: str | None = None, opening_message=None, delete_delay: float = DELETE_DELAY,
+) -> str | None:
+    """Close the ticket. Returns "deleted", "archived", or None if it was not open.
+
+    The thread is only deleted once its HTML copy is safely in the ticket log;
+    if anything on the way fails, it is locked and archived instead.
+    """
+    row = store.close_ticket(thread.id, closed_by=closed_by.id, closed_at=now)
+    if row is None:
+        return None
+    reason = reason.strip()[:500] if reason and reason.strip() else None
+    ticket = {**row, "reason": reason}
+    lasted = format_duration(now - row["opened_at"])
+    when = datetime.fromtimestamp(now, tz=UTC)
+
+    await _refresh_opening(opening_message, "Closed", colour=GREY, keep_controls=None)
+
+    saved = False
+    if log_channel is not None:
+        # Lock first so nothing is posted between reading the thread and deleting it.
+        try:
+            await thread.edit(locked=True)
+        except discord.HTTPException as exc:
+            log.warning("Could not lock thread %s before copying it: %s", thread.id, exc)
+        guild = getattr(log_channel, "guild", None)
+        max_bytes = min(getattr(guild, "filesize_limit", UPLOAD_LIMIT), UPLOAD_LIMIT)
+        copy = await _read_transcript(thread, ticket, guild, max_bytes)
+        entry = discord.Embed(title=f"Ticket #{row['number']:04d} closed", colour=GREY,
+                              timestamp=when)
+        entry.add_field(name="Category", value=row["category"], inline=True)
+        entry.add_field(name="Opened by", value=f"<@{row['user_id']}>", inline=True)
+        entry.add_field(name="Closed by", value=f"<@{closed_by.id}>", inline=True)
+        entry.add_field(
+            name="Handled by",
+            value=f"<@{row['claimed_by']}>" if row["claimed_by"] else "Nobody claimed it",
+            inline=True,
+        )
+        entry.add_field(name="Open for", value=lasted, inline=True)
+        if reason:
+            entry.add_field(name="Reason", value=reason, inline=False)
+        if copy.file is None:
+            footer = f"No transcript: {copy.problem}. The thread was archived."
+        elif copy.problem:
+            footer = f"Partial transcript attached: {copy.problem}. The thread was archived."
+        elif copy.attachments:
+            count = len(copy.attachments)
+            footer = (f"HTML transcript attached, with {count} attachment"
+                      f"{'s' if count != 1 else ''} copied below. Staff only.")
+        else:
+            footer = "HTML transcript attached. Staff only."
+        entry.set_footer(text=footer)
+        logged = await _log_entry(log_channel, entry, copy.file)
+        if not logged and copy.file is not None:
+            # Usually a missing Attach Files permission: still leave a record.
+            entry.set_footer(text="No transcript: it could not be uploaded here. "
+                                  "The thread was archived.")
+            await _log_entry(log_channel, entry, None)
+        saved = logged and copy.file is not None and copy.problem is None
+        if saved and copy.attachments:
+            saved = await _upload_attachments(log_channel, row["number"], copy.attachments,
+                                              max_bytes)
+
+    notice = discord.Embed(
+        title=f"Ticket #{row['number']:04d} closed",
+        description=(
+            "Thanks for reaching out. Staff have a copy of this conversation, "
+            "and this thread will be deleted in a few seconds."
+            if saved else
+            "Thanks for reaching out. This thread is now locked and archived."
+        ),
+        colour=GREY,
+        timestamp=when,
+    )
+    notice.add_field(name="Closed by", value=closed_by.mention, inline=True)
+    notice.add_field(name="Open for", value=lasted, inline=True)
+    if reason:
+        notice.add_field(name="Reason", value=reason, inline=False)
+    notice.set_footer(text="Need more help? Open a new ticket from the support panel.")
+    try:
+        await thread.send(embed=notice, allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException as exc:
+        log.warning("Could not post the closing notice in thread %s: %s", thread.id, exc)
+
+    if saved:
+        if delete_delay:
+            await asyncio.sleep(delete_delay)
+        try:
+            await thread.delete(reason=f"Ticket #{row['number']:04d} closed; transcript saved")
+            return "deleted"
+        except discord.HTTPException as exc:
+            log.warning("Could not delete thread %s (%s). Give the bot Manage Threads.",
+                        thread.id, exc)
+    await _archive(thread)
+    return "archived"
 
 
 async def claim_ticket(*, store: TicketStore, thread, staff, opening_message=None) -> bool:

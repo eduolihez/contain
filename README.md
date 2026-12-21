@@ -26,15 +26,18 @@ happened afterwards.
 
 A second, separate bot for the support server. Members pick a category in the
 ticket panel, fill in a short form and get a private thread with the staff.
-Anyone on the staff roles can claim, add people to or close it. Closing locks
-the thread and writes a metadata-only line (ticket number, category, who opened
-and closed it, how long it took) to the ticket log.
+Anyone on the staff roles can claim, add people to or close it. When a ticket
+closes, the bot posts its details (number, category, who opened, handled and
+closed it, how long it took) to the ticket log, along with an HTML copy of the
+thread and the files people shared in it, then deletes the thread. If it can't save
+a full copy (the thread is too long, a file is too big or an upload fails), it
+locks and archives the thread instead.
 
 - Commands: `/ticket panel`, `/ticket close`, `/ticket claim`, `/ticket add`, `/ticket remove`.
 - One open ticket per person, with a 60-second cooldown after closing.
-- No privileged intents. It stores ticket metadata for 30 days and never the subject or messages.
+- Needs the Message Content intent to copy tickets. Its database keeps ticket numbers and dates for 30 days and never the subject or messages.
 - Run it with `python -m contain_support`. It reads `SUPPORT_DISCORD_TOKEN`, `SUPPORT_STAFF_ROLE_IDS` and `TICKET_LOG_CHANNEL_ID` from the environment.
-- Invite it with the permissions in `contain_support/permissions.py`: view channels, send messages (also in threads), create private threads, manage threads, embed links and read history.
+- Invite it with the permissions in `contain_support/permissions.py`: view channels, send messages (also in threads), create private threads, manage threads, embed links, attach files and read history.
 
 ## How detection works
 
@@ -46,6 +49,10 @@ To compare messages, Contain needs the Message Content intent. It hashes each me
 
 Contain stores hashes and metadata only, never message content, and purges
 incident data after 30 days by default (`RETENTION_DAYS`).
+
+Contain Support builds each ticket's HTML copy and downloads its files in
+memory, and never writes either to disk. Both end up only in your ticket log
+channel, so keep that channel staff-only.
 
 ## Run it
 

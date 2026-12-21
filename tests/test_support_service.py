@@ -1,4 +1,6 @@
 import asyncio
+import io
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import discord
@@ -16,6 +18,31 @@ from contain_support.service import (
 from contain_support.store import TicketStore
 from contain_support.tickets import format_duration
 
+BOT = SimpleNamespace(display_name="Contain Support", id=1, bot=True)
+WHEN = datetime(2026, 12, 21, 23, 0, tzinfo=UTC)
+
+
+def fake_message(author, content="", embeds=(), attachments=()):
+    return SimpleNamespace(
+        type=discord.MessageType.default, created_at=WHEN, clean_content=content,
+        system_content="", author=author, attachments=list(attachments), embeds=list(embeds),
+    )
+
+
+def forbidden():
+    return discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "no")
+
+
+class FakeAttachment:
+    def __init__(self, filename, size=100, fail=False):
+        self.filename, self.size, self.fail = filename, size, fail
+        self.url = f"https://cdn.discordapp.com/attachments/1/2/{filename}"
+
+    async def to_file(self, *, filename=None):
+        if self.fail:
+            raise discord.NotFound(SimpleNamespace(status=404, reason="Not Found"), "gone")
+        return discord.File(io.BytesIO(b"x" * self.size), filename=filename or self.filename)
+
 
 class FakeThread:
     def __init__(self, id):
@@ -25,9 +52,24 @@ class FakeThread:
         self.added = []
         self.removed = []
         self.edits = []
+        self.messages = []
+        self.deleted = False
 
     async def send(self, content=None, **kwargs):
         self.sent.append((content, kwargs))
+        embeds = [kwargs["embed"]] if "embed" in kwargs else []
+        self.messages.append(fake_message(BOT, content or "", embeds))
+
+    def said(self, user, text, attachments=()):
+        author = SimpleNamespace(display_name=user.name, id=user.id, bot=False)
+        self.messages.append(fake_message(author, text, attachments=attachments))
+
+    async def history(self, *, limit=None, oldest_first=None):
+        for message in list(self.messages)[:limit]:
+            yield message
+
+    async def delete(self, reason=None):
+        self.deleted = True
 
     async def add_user(self, user):
         self.added.append(user.id)
@@ -135,26 +177,165 @@ def test_forbidden_thread_creation_leaves_no_ticket_behind():
     assert store.by_thread(ok.id)["number"] == 1
 
 
-def test_close_archives_locks_and_logs_metadata_only():
+def close(store, thread, log, *, reason=None, now=2000.0):
+    return run(close_ticket(store=store, thread=thread, closed_by=FakeUser(77, "Staffer"),
+                            now=now, log_channel=log, reason=reason, delete_delay=0))
+
+
+def test_close_sends_the_html_copy_to_the_log_and_deletes_the_thread():
     store, channel, log = TicketStore(":memory:"), FakeChannel(), FakeThread(1)
     thread, _ = do_open(store, channel, FakeUser(10), subject="secret subject",
                         details="private details", now=1000.0)
-    closed = run(close_ticket(store=store, thread=thread, closed_by=FakeUser(77),
-                              now=1000.0 + 3 * 3600, log_channel=log, reason="solved"))
-    assert closed is True
-    assert thread.edits == [{"archived": True, "locked": True}]
+    thread.said(FakeUser(10), "my <b>bot</b> is offline")
+    assert close(store, thread, log, reason="solved", now=1000.0 + 3 * 3600) == "deleted"
+    assert thread.deleted and thread.edits == [{"locked": True}]
+
     _, kwargs = log.sent[0]
     entry = kwargs["embed"]
     values = {f.name: f.value for f in entry.fields}
     assert entry.title == "Ticket #0001 closed"
     assert values["Category"] == "Setup" and values["Opened by"] == "<@10>"
     assert values["Closed by"] == "<@77>" and values["Open for"] == "3h"
-    text = " ".join([entry.title or "", *values.values()])
-    assert "secret subject" not in text and "private details" not in text
-    assert "solved" not in text
+    assert values["Reason"] == "solved"
     assert kwargs["allowed_mentions"].users is False
+
+    file = kwargs["file"]
+    assert file.filename == "ticket-0001-edu.html"
+    page = file.fp.getvalue().decode()
+    assert "secret subject" in page and "private details" in page and "solved" in page
+    assert "my &lt;b&gt;bot&lt;/b&gt; is offline" in page
+
     notice = thread.sent[-1][1]["embed"]
+    assert "deleted" in notice.description
     assert {f.name: f.value for f in notice.fields}["Reason"] == "solved"
+
+
+def test_close_without_a_log_channel_keeps_the_thread_archived():
+    store, channel = TicketStore(":memory:"), FakeChannel()
+    thread, _ = do_open(store, channel, FakeUser(10))
+    assert close(store, thread, None) == "archived"
+    assert not thread.deleted
+    assert thread.edits == [{"archived": True, "locked": True}]
+    assert "archived" in thread.sent[-1][1]["embed"].description
+
+
+def test_close_keeps_the_thread_when_the_history_cannot_be_read():
+    store, channel, log = TicketStore(":memory:"), FakeChannel(), FakeThread(1)
+    thread, _ = do_open(store, channel, FakeUser(10))
+
+    async def history(**kwargs):
+        raise discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "no")
+        yield  # pragma: no cover
+
+    thread.history = history
+    assert close(store, thread, log) == "archived"
+    assert not thread.deleted
+    _, kwargs = log.sent[0]
+    assert "file" not in kwargs and kwargs["embed"].title == "Ticket #0001 closed"
+    assert kwargs["embed"].footer.text.startswith("No transcript: the thread could not be read")
+
+
+def test_close_archives_when_deleting_the_thread_is_refused():
+    store, channel, log = TicketStore(":memory:"), FakeChannel(), FakeThread(1)
+    thread, _ = do_open(store, channel, FakeUser(10))
+
+    async def delete(reason=None):
+        raise forbidden()
+
+    thread.delete = delete
+    assert close(store, thread, log) == "archived"
+    assert "file" in log.sent[0][1]
+    assert thread.edits == [{"locked": True}, {"archived": True, "locked": True}]
+
+
+def test_close_locks_the_thread_before_reading_it():
+    store, channel, log = TicketStore(":memory:"), FakeChannel(), FakeThread(1)
+    thread, _ = do_open(store, channel, FakeUser(10))
+    seen, read = [], thread.history
+
+    def history(**kwargs):
+        seen.append(list(thread.edits))
+        return read(**kwargs)
+
+    thread.history = history
+    close(store, thread, log)
+    assert seen == [[{"locked": True}]]
+
+
+def test_close_copies_attachments_to_the_log_then_deletes():
+    store, channel, log = TicketStore(":memory:"), FakeChannel(), FakeThread(1)
+    thread, _ = do_open(store, channel, FakeUser(10))
+    thread.said(FakeUser(10), "see logs", [FakeAttachment("shot.png"), FakeAttachment("a b.txt")])
+    assert close(store, thread, log) == "deleted"
+
+    entry = log.sent[0][1]
+    assert entry["embed"].footer.text.startswith("HTML transcript attached, with 2 attachments")
+    page = entry["file"].fp.getvalue().decode()
+    assert "saved as 01-shot.png" in page and "saved as 02-a_b.txt" in page
+
+    content, kwargs = log.sent[1]
+    assert content == "Attachments from ticket #0001 (1/1)"
+    assert [f.filename for f in kwargs["files"]] == ["01-shot.png", "02-a_b.txt"]
+
+
+def test_close_archives_when_an_attachment_cannot_be_copied():
+    store, channel, log = TicketStore(":memory:"), FakeChannel(), FakeThread(1)
+    thread, _ = do_open(store, channel, FakeUser(10))
+    thread.said(FakeUser(10), "see logs", [FakeAttachment("gone.png", fail=True)])
+    assert close(store, thread, log) == "archived"
+    assert not thread.deleted
+    assert "could not be copied" in log.sent[-1][0]
+    assert "archived" in thread.sent[-1][1]["embed"].description
+
+
+def test_close_archives_when_an_attachment_is_too_large():
+    store, channel, log = TicketStore(":memory:"), FakeChannel(), FakeThread(1)
+    thread, _ = do_open(store, channel, FakeUser(10))
+    thread.said(FakeUser(10), "huge", [FakeAttachment("dump.zip", size=50 * 1024 * 1024)])
+    assert close(store, thread, log) == "archived"
+    assert not thread.deleted and len(log.sent) == 1
+    footer = log.sent[0][1]["embed"].footer.text
+    assert footer.startswith("Partial transcript attached: some attachments are too large")
+
+
+def test_close_archives_a_thread_too_long_for_one_file(monkeypatch):
+    monkeypatch.setattr("contain_support.service.UPLOAD_LIMIT", 30_000)
+    store, channel, log = TicketStore(":memory:"), FakeChannel(), FakeThread(1)
+    thread, _ = do_open(store, channel, FakeUser(10))
+    for _ in range(60):
+        thread.said(FakeUser(10), "x" * 1000)
+    assert close(store, thread, log) == "archived"
+    assert not thread.deleted
+    kwargs = log.sent[0][1]
+    assert kwargs["embed"].footer.text.startswith("Partial transcript attached: the thread was")
+    assert b"Showing the first" in kwargs["file"].fp.getvalue()
+
+
+def test_close_archives_a_thread_over_the_message_cap(monkeypatch):
+    monkeypatch.setattr("contain_support.service.MAX_MESSAGES", 2)
+    store, channel, log = TicketStore(":memory:"), FakeChannel(), FakeThread(1)
+    thread, _ = do_open(store, channel, FakeUser(10))
+    thread.said(FakeUser(10), "one")
+    thread.said(FakeUser(10), "two")
+    assert close(store, thread, log) == "archived"
+    assert not thread.deleted
+    assert b"more than 2" in log.sent[0][1]["file"].fp.getvalue()
+
+
+def test_close_logs_the_embed_alone_when_the_file_upload_is_refused():
+    class NoFilesLog(FakeThread):
+        async def send(self, content=None, **kwargs):
+            if "file" in kwargs or "files" in kwargs:
+                raise forbidden()
+            await super().send(content, **kwargs)
+
+    store, channel, log = TicketStore(":memory:"), FakeChannel(), NoFilesLog(1)
+    thread, _ = do_open(store, channel, FakeUser(10))
+    assert close(store, thread, log) == "archived"
+    assert not thread.deleted and len(log.sent) == 1
+    kwargs = log.sent[0][1]
+    assert "file" not in kwargs
+    assert kwargs["embed"].footer.text.startswith("No transcript: it could not be uploaded")
 
 
 def test_close_twice_is_a_no_op():
@@ -268,8 +449,9 @@ def test_close_still_archives_when_the_log_channel_fails():
             raise discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "no")
 
     assert run(close_ticket(store=store, thread=thread, closed_by=FakeUser(5), now=2000.0,
-                            log_channel=BadLog()))
-    assert thread.edits == [{"archived": True, "locked": True}]
+                            log_channel=BadLog())) == "archived"
+    assert not thread.deleted
+    assert thread.edits == [{"locked": True}, {"archived": True, "locked": True}]
 
 
 def test_deleted_thread_closes_the_row():

@@ -8,7 +8,7 @@ def test_invite_has_exactly_the_ticket_permissions():
     granted = {name for name, on in perms if on}
     assert granted == {
         "read_messages", "send_messages", "send_messages_in_threads", "create_private_threads",
-        "manage_threads", "embed_links", "read_message_history",
+        "manage_threads", "embed_links", "read_message_history", "attach_files",
     }
 
 

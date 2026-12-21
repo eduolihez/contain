@@ -8,6 +8,7 @@ _FLAGS = discord.Permissions(
     view_channel=True, send_messages=True, send_messages_in_threads=True,
     create_private_threads=True, manage_threads=True, embed_links=True,
     read_message_history=True,
+    attach_files=True,
 )
 INVITE_PERMISSIONS = _FLAGS.value
 

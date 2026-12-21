@@ -37,9 +37,10 @@ def test_opener_and_staff_can_close_others_cannot():
     assert not can_close(member(id=99), row, (5,))
 
 
-def test_support_bot_needs_no_privileged_intent():
+def test_support_bot_asks_only_for_message_content():
     intents = build_intents()
-    assert not (intents.message_content or intents.members or intents.presences)
+    assert intents.message_content
+    assert not (intents.members or intents.presences)
 
 
 def test_support_bot_shows_a_watching_status():

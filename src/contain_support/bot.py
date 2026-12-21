@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import time
 from dataclasses import dataclass
 
@@ -37,8 +38,10 @@ def can_close(member, ticket: dict, staff_role_ids: tuple[int, ...]) -> bool:
 
 
 def build_intents() -> discord.Intents:
-    """Default intents only: tickets need no privileged intent."""
-    return discord.Intents.default()
+    """Default intents plus Message Content, needed to copy a ticket into its HTML transcript."""
+    intents = discord.Intents.default()
+    intents.message_content = True
+    return intents
 
 
 def build_presence() -> discord.Activity:
@@ -145,12 +148,18 @@ async def _close(
         await interaction.response.send_message(STAFF_ONLY, ephemeral=True)
         return
     await interaction.response.defer(ephemeral=True)
-    await close_ticket(
+    outcome = await close_ticket(
         store=rt.store, thread=interaction.channel, closed_by=interaction.user,
         now=time.time(), log_channel=rt.log_channel(interaction.guild), reason=reason,
         opening_message=opening,
     )
-    await interaction.followup.send("Ticket closed.", ephemeral=True)
+    if outcome == "deleted":
+        return  # the thread is gone, and the notice in it already said so
+    text = NOT_A_TICKET if outcome is None else (
+        "Ticket closed. I couldn't save a full copy to the ticket log, "
+        "so the thread was archived instead of deleted.")
+    with contextlib.suppress(discord.HTTPException):
+        await interaction.followup.send(text, ephemeral=True)
 
 
 def build_client(config: SupportConfig, *, db_path: str = "data/support.db") -> discord.Client:
@@ -176,8 +185,10 @@ def build_client(config: SupportConfig, *, db_path: str = "data/support.db") -> 
                 "with the support team. One open ticket per person."),
             color=AMBER,
         )
-        embed.set_footer(text="The bot keeps ticket metadata for "
-                              f"{config.retention_days} days. The thread itself stays in Discord.")
+        embed.set_footer(text="When a ticket closes, the support team keeps a copy of the "
+                              "conversation and its files. The thread is then deleted, or "
+                              "archived if the copy is incomplete. The bot keeps the ticket "
+                              f"number and dates for {config.retention_days} days.")
         if not isinstance(interaction.channel, discord.TextChannel):
             await interaction.response.send_message(
                 "Post the panel in a normal text channel.", ephemeral=True)

@@ -1,4 +1,4 @@
-<p align="center"><img src="brand/contain-banner.png" alt="Contain" width="680"></p>
+<p align="center"><img src="brand/readme-banner.png" alt="Contain: compromised accounts, contained" width="900"></p>
 
 # Contain
 
@@ -8,8 +8,8 @@ Incident response for Discord servers. Contain acts when an account is
 compromised or a scam wave hits, and gives moderators a timeline of what
 happened afterwards.
 
-> **Status:** early development. The skeleton is in place; the features below
-> are planned, not shipped.
+> **Status:** early development. Compromised-account response is in the code but
+> has not run on a live server yet. Everything else below is planned.
 
 ## Planned features
 

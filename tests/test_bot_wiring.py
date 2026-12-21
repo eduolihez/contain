@@ -116,3 +116,10 @@ def test_honeypot_ignores_mods_bots_and_other_channels():
     assert asyncio.run(handle_honeypot(**{**base, "is_bot": True})) is False
     assert asyncio.run(handle_honeypot(**{**base, "channel_id": 6})) is False
     assert actions.calls == []
+
+
+def test_only_the_message_content_intent_is_privileged():
+    from contain.bot import build_intents
+
+    i = build_intents()
+    assert i.message_content and not i.members and not i.presences

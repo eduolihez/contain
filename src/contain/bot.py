@@ -118,13 +118,17 @@ class DiscordActions:
             await channel.send(text, allowed_mentions=discord.AllowedMentions.none())
 
 
+def build_intents() -> discord.Intents:
+    """Default intents plus Message Content: the only privileged one Contain needs."""
+    intents = discord.Intents.default()
+    intents.message_content = True
+    return intents
+
+
 def build_client(config: Config) -> discord.Client:
     # message_content is privileged: Contain hashes text in memory to compare messages and
     # never stores it.
-    intents = discord.Intents.default()
-    intents.members = True
-    intents.message_content = True
-    client = discord.Client(intents=intents)
+    client = discord.Client(intents=build_intents())
     tree = app_commands.CommandTree(client)
     detector = SpamDetector()
     store = Store("data/contain.db")

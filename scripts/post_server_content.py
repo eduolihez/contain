@@ -45,8 +45,11 @@ def build_embed(post: Post, channels: dict[str, int]) -> discord.Embed:
     return embed
 
 
-async def publish(guild: discord.Guild, me: discord.ClientUser) -> None:
-    channels = {c.name: c.id for c in guild.channels}
+async def publish(guild: discord.Guild, me: discord.ClientUser) -> int:
+    channels: dict[str, int] = {}
+    for c in [*guild.text_channels, *guild.forums]:
+        channels.setdefault(c.name, c.id)
+    failed = 0
     for post in POSTS:
         channel = discord.utils.get(guild.text_channels, name=post.channel)
         if channel is None:
@@ -54,8 +57,10 @@ async def publish(guild: discord.Guild, me: discord.ClientUser) -> None:
             continue
         try:
             await publish_one(post, channel, me, channels)
-        except discord.HTTPException as exc:
-            print(f"FAILED #{post.channel}: {exc.status} {exc.text}")
+        except Exception as exc:  # noqa: BLE001
+            failed += 1
+            print(f"FAILED #{post.channel}: {type(exc).__name__} {exc}")
+    return failed
 
 
 async def publish_one(
@@ -64,7 +69,7 @@ async def publish_one(
     embed = build_embed(post, channels)
     file = discord.File(BANNERS / f"{post.banner}.png", filename=f"{post.banner}.png")
     existing = None
-    async for message in channel.history(limit=50):
+    async for message in channel.history(limit=500):
         if message.author.id == me.id and message.embeds and message.embeds[0].title == post.title:
             existing = message
             break
@@ -82,17 +87,21 @@ async def main() -> None:
         raise SystemExit("SUPPORT_DISCORD_TOKEN is not set")
     only = int(sys.argv[1]) if len(sys.argv) > 1 else None
     client = discord.Client(intents=discord.Intents.default())
+    failures = 0
 
     @client.event
     async def on_ready() -> None:
+        nonlocal failures
         try:
             for guild in client.guilds:
                 if only is None or guild.id == only:
-                    await publish(guild, client.user)
+                    failures += await publish(guild, client.user)
         finally:
             await client.close()
 
     await client.start(token)
+    if failures:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@ class Hit:
     fingerprint: str
     channel_ids: tuple[int, ...]
     message_ids: tuple[tuple[int, int], ...]  # (channel_id, message_id)
+    reason: str = "cross-channel"
 
 
 class SpamDetector:

@@ -49,3 +49,23 @@ def test_nothing_is_persisted_for_normal_messages():
         send(det, store, actions, ch=i, msg=i, content=f"normal chat message number {i}", t=i * 100)
     assert store.list_incidents(9) == []
     assert "normal chat" not in "\n".join(store.dump())
+
+
+def test_known_scam_link_triggers_immediately():
+    det, store, actions = SpamDetector(), Store(":memory:"), FakeActions()
+    hit = send(det, store, actions, ch=5, msg=50, content="free gift https://dlscord.gift/abc")
+    assert hit is not None and hit.reason == "scam-link"
+    names = [c[0] for c in actions.calls]
+    assert names.count("timeout") == 1 and ("delete", 5, 50) in actions.calls
+    assert "evil" not in "\n".join(store.dump()) and "dlscord" not in "\n".join(store.dump())
+
+
+def test_scam_link_from_moderator_is_ignored():
+    det, store, actions = SpamDetector(), Store(":memory:"), FakeActions()
+    assert send(det, store, actions, ch=5, msg=50, content="https://dlscord.gift/abc",
+                can_moderate=True) is None
+
+
+def test_scam_link_short_message_still_caught():
+    det, store, actions = SpamDetector(), Store(":memory:"), FakeActions()
+    assert send(det, store, actions, ch=5, msg=50, content="dlscord.gift/a http://dlscord.gift") is not None

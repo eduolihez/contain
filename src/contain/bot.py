@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import time
 from datetime import timedelta
 
@@ -12,6 +13,7 @@ from contain.config import Config
 from contain.detector import Hit, SpamDetector
 from contain.fingerprint import fingerprint
 from contain.responder import Actions, is_exempt, respond
+from contain.scamdomains import scam_domains_in
 from contain.store import Store
 
 
@@ -22,6 +24,13 @@ async def handle_message(
 ) -> Hit | None:
     if is_exempt(is_bot=is_bot, is_webhook=is_webhook, can_moderate=can_moderate):
         return None
+    scam = scam_domains_in(content)
+    if scam:
+        digest = hashlib.sha256(("scam:" + ",".join(scam)).encode()).hexdigest()
+        hit = Hit(guild_id, user_id, digest, (channel_id,), ((channel_id, message_id),),
+                  reason="scam-link")
+        await respond(hit, actions=actions, store=store, now=now)
+        return hit
     fp = fingerprint(content)
     if fp is None:
         return None

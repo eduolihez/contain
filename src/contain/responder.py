@@ -25,6 +25,15 @@ RECOVERY_DM = (
 )
 
 
+SCAM_DM = (
+    "Hi, this is Contain, the security bot of a server you are in. You posted a link to a known "
+    "scam site, so we removed the message and put you on a short timeout. You have not been "
+    "banned.\n\n"
+    "If you clicked that link yourself, your account may be compromised. Change your password "
+    "now, log out of all devices and turn on 2FA with an authenticator app. Then tell the "
+    "server team and they will lift the timeout."
+)
+
 class Actions(Protocol):
     async def timeout(self, guild_id: int, user_id: int, minutes: int) -> None: ...
     async def delete_message(self, channel_id: int, message_id: int) -> None: ...
@@ -49,15 +58,19 @@ async def respond(hit: Hit, *, actions: Actions, store: Store, now: float) -> st
     await step("timeout", actions.timeout(hit.guild_id, hit.user_id, TIMEOUT_MINUTES))
     for channel_id, message_id in hit.message_ids:
         await step("delete", actions.delete_message(channel_id, message_id))
-    await step("dm", actions.dm(hit.user_id, RECOVERY_DM))
+    dm_text = SCAM_DM if hit.reason == "scam-link" else RECOVERY_DM
+    await step("dm", actions.dm(hit.user_id, dm_text))
 
     label = "partial" if failed else "timeout+delete"
     store.record_incident(hit, action=label, created_at=now)
 
-    text = (
-        f"Compromised account suspected: <@{hit.user_id}> posted the same message in "
-        f"{len(hit.channel_ids)} channels within a minute. Action: {label}."
-    )
+    if hit.reason == "scam-link":
+        text = f"Scam link removed: <@{hit.user_id}> posted a known scam link. Action: {label}."
+    else:
+        text = (
+            f"Compromised account suspected: <@{hit.user_id}> posted the same message in "
+            f"{len(hit.channel_ids)} channels within a minute. Action: {label}."
+        )
     if failed:
         text += " Failed steps: " + ", ".join(dict.fromkeys(failed)) + "."
     try:

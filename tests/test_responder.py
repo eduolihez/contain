@@ -82,3 +82,14 @@ def test_is_exempt_truth_table():
     assert is_exempt(is_bot=False, is_webhook=True, can_moderate=False)
     assert is_exempt(is_bot=False, is_webhook=False, can_moderate=True)
     assert not is_exempt(is_bot=False, is_webhook=False, can_moderate=False)
+
+
+def test_scam_link_uses_its_own_dm_and_alert_text():
+    from contain.responder import SCAM_DM
+
+    a = FakeActions()
+    hit = Hit(9, 1, "abc", (5,), ((5, 50),), reason="scam-link")
+    asyncio.run(respond(hit, actions=a, store=Store(":memory:"), now=1.0))
+    assert ("dm", 1, SCAM_DM) in a.calls
+    assert "scam link" in a.calls[-1][2].lower()
+    assert "link" in SCAM_DM.lower() and "password" in SCAM_DM.lower()

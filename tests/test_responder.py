@@ -29,6 +29,9 @@ class FakeActions:
     async def alert(self, guild_id, text):
         await self._do("alert", guild_id, text)
 
+    async def kick(self, guild_id, user_id):
+        await self._do("kick", guild_id, user_id)
+
 
 def run(actions, store=None):
     store = store or Store(":memory:")
@@ -93,3 +96,23 @@ def test_scam_link_uses_its_own_dm_and_alert_text():
     assert ("dm", 1, SCAM_DM) in a.calls
     assert "scam link" in a.calls[-1][2].lower()
     assert "link" in SCAM_DM.lower() and "password" in SCAM_DM.lower()
+
+
+def test_honeypot_deletes_dms_then_kicks_and_records():
+    from contain.responder import HONEYPOT_DM, respond_honeypot
+
+    a, store = FakeActions(), Store(":memory:")
+    asyncio.run(respond_honeypot(9, 1, 5, 50, actions=a, store=store, now=2.0))
+    names = [c[0] for c in a.calls]
+    assert names == ["delete", "dm", "kick", "alert"]
+    assert ("dm", 1, HONEYPOT_DM) in a.calls
+    assert store.list_incidents(9)[0]["action"] == "honeypot-kick"
+
+
+def test_honeypot_failed_kick_is_reported_not_fatal():
+    from contain.responder import respond_honeypot
+
+    a = FakeActions(fail={"kick"})
+    label = asyncio.run(
+        respond_honeypot(9, 1, 5, 50, actions=a, store=Store(":memory:"), now=2.0))
+    assert label == "partial" and "kick" in a.calls[-1][2]

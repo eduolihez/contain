@@ -49,3 +49,13 @@ def test_purge_with_retention_1_keeps_today():
     s = Store(":memory:")
     s.record_incident(make_hit(), action="a", created_at=10 * DAY)
     assert s.purge_older_than(now=10 * DAY + 3600, retention_days=1) == 0
+
+
+def test_honeypot_channels_are_per_guild_and_removable():
+    s = Store(":memory:")
+    assert s.honeypot_channel(1) is None
+    s.set_honeypot(1, 55)
+    s.set_honeypot(1, 56)
+    assert s.honeypot_channel(1) == 56 and s.honeypot_channel(2) is None
+    s.clear_honeypot(1)
+    assert s.honeypot_channel(1) is None

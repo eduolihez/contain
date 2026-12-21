@@ -18,12 +18,20 @@ CREATE TABLE IF NOT EXISTS incidents (
 )
 """
 
+_HONEYPOT = """
+CREATE TABLE IF NOT EXISTS honeypots (
+    guild_id INTEGER PRIMARY KEY,
+    channel_id INTEGER NOT NULL
+)
+"""
+
 
 class Store:
     def __init__(self, path: str) -> None:
         self._db = sqlite3.connect(path)
         self._db.row_factory = sqlite3.Row
         self._db.execute(_SCHEMA)
+        self._db.execute(_HONEYPOT)
         self._db.commit()
 
     def columns(self) -> list[str]:
@@ -54,3 +62,21 @@ class Store:
             "SELECT * FROM incidents WHERE guild_id = ? ORDER BY id", (guild_id,)
         )
         return [dict(r) for r in rows]
+
+    def set_honeypot(self, guild_id: int, channel_id: int) -> None:
+        self._db.execute(
+            "INSERT INTO honeypots (guild_id, channel_id) VALUES (?, ?)"
+            " ON CONFLICT(guild_id) DO UPDATE SET channel_id = excluded.channel_id",
+            (guild_id, channel_id),
+        )
+        self._db.commit()
+
+    def honeypot_channel(self, guild_id: int) -> int | None:
+        row = self._db.execute(
+            "SELECT channel_id FROM honeypots WHERE guild_id = ?", (guild_id,)
+        ).fetchone()
+        return int(row["channel_id"]) if row else None
+
+    def clear_honeypot(self, guild_id: int) -> None:
+        self._db.execute("DELETE FROM honeypots WHERE guild_id = ?", (guild_id,))
+        self._db.commit()

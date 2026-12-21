@@ -13,7 +13,7 @@ from discord.ext import tasks
 from contain.config import Config
 from contain.detector import Hit, SpamDetector
 from contain.fingerprint import fingerprint
-from contain.responder import Actions, is_exempt, respond
+from contain.responder import Actions, is_exempt, respond, respond_honeypot
 from contain.scamdomains import scam_domains_in
 from contain.store import Store
 from contain.timeline import Event, build_timeline, incident_events, render
@@ -45,6 +45,29 @@ async def handle_message(
     return hit
 
 
+async def handle_honeypot(
+    *, store: Store, actions: Actions, now: float, guild_id: int, channel_id: int,
+    message_id: int, user_id: int, is_bot: bool, is_webhook: bool, can_moderate: bool,
+) -> bool:
+    """True when the message was in the guild's honeypot channel and the author was kicked."""
+    if is_exempt(is_bot=is_bot, is_webhook=is_webhook, can_moderate=can_moderate):
+        return False
+    if store.honeypot_channel(guild_id) != channel_id:
+        return False
+    await respond_honeypot(guild_id, user_id, channel_id, message_id,
+                           actions=actions, store=store, now=now)
+    return True
+
+
+HONEYPOT_NOTICE = (
+    "# DO NOT WRITE IN THIS CHANNEL\n"
+    "This is a **honeypot**: a trap for hacked accounts and spam bots. Anyone who sends a "
+    "message here is **kicked from the server automatically**.\n\n"
+    "Real members never need this channel. Please mute it and move on. "
+    "If you are kicked by mistake, you can rejoin with a new invite."
+)
+
+
 def audit_events(entries, *, user_id: int) -> list[Event]:
     """Turn audit-log entries about one member into timeline events."""
     events = []
@@ -69,6 +92,13 @@ class DiscordActions:
         if member is None:
             raise LookupError("member not found")
         await member.timeout(timedelta(minutes=minutes), reason="Contain: compromised account")
+
+    async def kick(self, guild_id: int, user_id: int) -> None:
+        guild = self.client.get_guild(guild_id)
+        member = guild and (guild.get_member(user_id) or await guild.fetch_member(user_id))
+        if member is None:
+            raise LookupError("member not found")
+        await member.kick(reason="Contain: wrote in the honeypot channel")
 
     async def delete_message(self, channel_id: int, message_id: int) -> None:
         channel = self.client.get_channel(channel_id)
@@ -127,6 +157,37 @@ def build_client(config: Config) -> discord.Client:
         embed.set_footer(text=note)
         await interaction.followup.send(embed=embed, ephemeral=True)
 
+    honeypot = app_commands.Group(
+        name="honeypot", description="Trap channel: anyone who writes there is kicked.",
+        default_permissions=discord.Permissions(administrator=True), guild_only=True,
+    )
+
+    @honeypot.command(name="set", description="Make a channel the honeypot and post the notice.")
+    @app_commands.describe(channel="The trap channel")
+    async def honeypot_set(
+        interaction: discord.Interaction, channel: discord.TextChannel
+    ) -> None:
+        await interaction.response.defer(ephemeral=True)
+        try:
+            await channel.send(HONEYPOT_NOTICE)
+        except discord.Forbidden:
+            await interaction.followup.send(
+                "I cannot send messages in that channel. Give me Send Messages there first.",
+                ephemeral=True)
+            return
+        store.set_honeypot(interaction.guild.id, channel.id)
+        await interaction.followup.send(
+            f"Honeypot is on in {channel.mention}. Make sure @everyone can send messages "
+            "there, and that my role is above the members I should be able to kick.",
+            ephemeral=True)
+
+    @honeypot.command(name="off", description="Turn the honeypot off.")
+    async def honeypot_off(interaction: discord.Interaction) -> None:
+        store.clear_honeypot(interaction.guild.id)
+        await interaction.response.send_message("Honeypot is off.", ephemeral=True)
+
+    tree.add_command(honeypot)
+
     @client.event
     async def on_ready() -> None:
         print(f"Contain is online as {client.user}")
@@ -139,13 +200,21 @@ def build_client(config: Config) -> discord.Client:
         if message.guild is None:
             return
         perms = message.author.guild_permissions if hasattr(message.author, "guild_permissions") else None
+        can_moderate = bool(perms and (perms.administrator or perms.moderate_members
+                                       or perms.manage_messages))
+        if await handle_honeypot(
+            store=store, actions=actions, now=time.time(), guild_id=message.guild.id,
+            channel_id=message.channel.id, message_id=message.id, user_id=message.author.id,
+            is_bot=message.author.bot, is_webhook=message.webhook_id is not None,
+            can_moderate=can_moderate,
+        ):
+            return
         await handle_message(
             detector=detector, store=store, actions=actions, now=time.time(),
             guild_id=message.guild.id, channel_id=message.channel.id, message_id=message.id,
             user_id=message.author.id, content=message.content, is_bot=message.author.bot,
             is_webhook=message.webhook_id is not None,
-            can_moderate=bool(perms and (perms.administrator or perms.moderate_members
-                                         or perms.manage_messages)),
+            can_moderate=can_moderate,
         )
 
     return client

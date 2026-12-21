@@ -86,3 +86,33 @@ def test_audit_entries_are_filtered_to_the_target_and_named():
     ev = audit_events(entries, user_id=10)
     assert len(ev) == 1 and ev[0].source == "audit"
     assert "member update" in ev[0].text and "spam" in ev[0].text
+
+
+def test_message_in_honeypot_channel_is_kicked_even_if_short():
+    import asyncio
+
+    from contain.bot import handle_honeypot
+
+    store, actions = Store(":memory:"), FakeActions()
+    store.set_honeypot(1, 5)
+    kw = {"store": store, "actions": actions, "now": 1.0, "guild_id": 1, "channel_id": 5,
+          "message_id": 50, "user_id": 7, "is_bot": False, "is_webhook": False,
+          "can_moderate": False}
+    assert asyncio.run(handle_honeypot(**kw)) is True
+    assert "kick" in [c[0] for c in actions.calls]
+
+
+def test_honeypot_ignores_mods_bots_and_other_channels():
+    import asyncio
+
+    from contain.bot import handle_honeypot
+
+    store, actions = Store(":memory:"), FakeActions()
+    store.set_honeypot(1, 5)
+    base = {"store": store, "actions": actions, "now": 1.0, "guild_id": 1, "channel_id": 5,
+            "message_id": 50, "user_id": 7, "is_bot": False, "is_webhook": False,
+            "can_moderate": False}
+    assert asyncio.run(handle_honeypot(**{**base, "can_moderate": True})) is False
+    assert asyncio.run(handle_honeypot(**{**base, "is_bot": True})) is False
+    assert asyncio.run(handle_honeypot(**{**base, "channel_id": 6})) is False
+    assert actions.calls == []

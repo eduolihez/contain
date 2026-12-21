@@ -34,11 +34,22 @@ SCAM_DM = (
     "server team and they will lift the timeout."
 )
 
+HONEYPOT_DM = (
+    "Hi, this is Contain, the security bot of a server you were in. You wrote in the honeypot "
+    "channel, a trap channel that real members are told never to use. Accounts that post "
+    "there are almost always hacked or automated, so you were removed from the server.\n\n"
+    "If this was you by mistake, you can rejoin with a new invite. If you did not write "
+    "anything, your account is probably compromised: change your password, log out of all "
+    "devices and turn on 2FA with an authenticator app."
+)
+
+
 class Actions(Protocol):
     async def timeout(self, guild_id: int, user_id: int, minutes: int) -> None: ...
     async def delete_message(self, channel_id: int, message_id: int) -> None: ...
     async def dm(self, user_id: int, text: str) -> None: ...
     async def alert(self, guild_id: int, text: str) -> None: ...
+    async def kick(self, guild_id: int, user_id: int) -> None: ...
 
 
 def is_exempt(*, is_bot: bool, is_webhook: bool, can_moderate: bool) -> bool:
@@ -75,6 +86,37 @@ async def respond(hit: Hit, *, actions: Actions, store: Store, now: float) -> st
         text += " Failed steps: " + ", ".join(dict.fromkeys(failed)) + "."
     try:
         await actions.alert(hit.guild_id, text)
+    except Exception:  # noqa: BLE001
+        log.warning("could not post the moderator alert")
+    return label
+
+
+async def respond_honeypot(
+    guild_id: int, user_id: int, channel_id: int, message_id: int,
+    *, actions: Actions, store: Store, now: float,
+) -> str:
+    """Someone wrote in the trap channel: delete, explain by DM, then kick."""
+    failed: list[str] = []
+
+    async def step(name: str, coro) -> None:
+        try:
+            await coro
+        except Exception:  # noqa: BLE001 - one failed step must not skip the rest
+            log.warning("step %s failed", name)
+            failed.append(name)
+
+    await step("delete", actions.delete_message(channel_id, message_id))
+    await step("dm", actions.dm(user_id, HONEYPOT_DM))  # before the kick: no shared server after
+    await step("kick", actions.kick(guild_id, user_id))
+    label = "partial" if failed else "honeypot-kick"
+    hit = Hit(guild_id, user_id, "honeypot", (channel_id,), ((channel_id, message_id),),
+              reason="honeypot")
+    store.record_incident(hit, action=label, created_at=now)
+    text = f"Honeypot triggered: <@{user_id}> wrote in the trap channel. Action: {label}."
+    if failed:
+        text += " Failed steps: " + ", ".join(dict.fromkeys(failed)) + "."
+    try:
+        await actions.alert(guild_id, text)
     except Exception:  # noqa: BLE001
         log.warning("could not post the moderator alert")
     return label

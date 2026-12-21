@@ -6,6 +6,7 @@ All notable changes are listed here. Each GitHub release is also posted to the
 ## Unreleased
 
 - Compromised-account response: cross-channel spam detection, timeout, cleanup, recovery DM and moderator alert.
+- `/honeypot` trap channel: whoever writes there is deleted, told why by DM and kicked. Contain now asks for Kick Members.
 - `/incident` command: a private timeline of one member, merging the audit log with Contain's incident log.
 - Scam link detection: messages with a known scam domain are removed at once, the author gets a timeout and a DM, and moderators get an alert. Only a hash of the domains is stored.
 - Project skeleton: config loading, CI, Docker image.

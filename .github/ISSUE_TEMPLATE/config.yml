@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and help
+    url: https://discord.gg/Wc3EDyRvvM
+    about: Ask in the Contain | Support Discord server.
+  - name: Security vulnerability
+    url: https://github.com/eduolihez/contain/security/advisories/new
+    about: Report privately. Please do not open a public issue.

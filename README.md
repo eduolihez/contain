@@ -2,6 +2,8 @@
 
 # Contain
 
+[![CI](https://github.com/eduolihez/contain/actions/workflows/ci.yml/badge.svg)](https://github.com/eduolihez/contain/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-2DD4BF.svg)](LICENSE) [![Discord](https://img.shields.io/badge/support-Discord-5865F2.svg)](https://discord.gg/Wc3EDyRvvM)
+
 Incident response for Discord servers. Contain acts when an account is
 compromised or a scam wave hits, and gives moderators a timeline of what
 happened afterwards.
@@ -43,6 +45,6 @@ are posted automatically to its #changelog channel.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Security reports: [SECURITY.md](SECURITY.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md). Security reports: [SECURITY.md](SECURITY.md). Please follow the [code of conduct](CODE_OF_CONDUCT.md).
 
 MIT licensed.

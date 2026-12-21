@@ -52,19 +52,28 @@ async def publish(guild: discord.Guild, me: discord.ClientUser) -> None:
         if channel is None:
             print(f"skip: no #{post.channel}")
             continue
-        embed = build_embed(post, channels)
-        file = discord.File(BANNERS / f"{post.banner}.png", filename=f"{post.banner}.png")
-        existing = None
-        async for message in channel.history(limit=50):
-            if message.author.id == me.id and message.embeds and message.embeds[0].title == post.title:
-                existing = message
-                break
-        if existing:
-            await existing.edit(embed=embed, attachments=[file])
-            print(f"edited #{post.channel}")
-        else:
-            await channel.send(embed=embed, file=file)
-            print(f"posted #{post.channel}")
+        try:
+            await publish_one(post, channel, me, channels)
+        except discord.HTTPException as exc:
+            print(f"FAILED #{post.channel}: {exc.status} {exc.text}")
+
+
+async def publish_one(
+    post: Post, channel: discord.TextChannel, me: discord.ClientUser, channels: dict[str, int]
+) -> None:
+    embed = build_embed(post, channels)
+    file = discord.File(BANNERS / f"{post.banner}.png", filename=f"{post.banner}.png")
+    existing = None
+    async for message in channel.history(limit=50):
+        if message.author.id == me.id and message.embeds and message.embeds[0].title == post.title:
+            existing = message
+            break
+    if existing:
+        await existing.edit(embed=embed, attachments=[file])
+        print(f"edited #{post.channel}")
+    else:
+        await channel.send(embed=embed, file=file)
+        print(f"posted #{post.channel}")
 
 
 async def main() -> None:

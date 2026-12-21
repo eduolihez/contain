@@ -1,0 +1,20 @@
+services:
+  contain:
+    build: .
+    command: ["python", "-m", "contain"]
+    env_file: .env
+    restart: unless-stopped
+    volumes:
+      - contain-data:/app/data
+
+  support:
+    build: .
+    command: ["python", "-m", "contain_support"]
+    env_file: .env
+    restart: unless-stopped
+    volumes:
+      - support-data:/app/data
+
+volumes:
+  contain-data:
+  support-data:

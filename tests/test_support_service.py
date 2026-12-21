@@ -199,3 +199,70 @@ def test_config_requires_token_and_parses_lists():
     assert load_config({"SUPPORT_DISCORD_TOKEN": "t"}).staff_role_ids == ()
     with pytest.raises(ConfigError):
         load_config({"SUPPORT_DISCORD_TOKEN": "t", "SUPPORT_STAFF_ROLE_IDS": "a"})
+
+
+class BoomChannel(FakeChannel):
+    async def create_thread(self, **kwargs):
+        raise RuntimeError("network down")
+
+
+class NoThreadsChannel:
+    """Like a voice channel's chat or a thread: it has no create_thread."""
+
+
+class AddFailsChannel(FakeChannel):
+    async def create_thread(self, **kwargs):
+        thread = await super().create_thread(**kwargs)
+
+        async def boom(user):
+            raise discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "no")
+
+        thread.add_user = boom
+        thread.deleted = False
+
+        async def delete():
+            thread.deleted = True
+
+        thread.delete = delete
+        return thread
+
+
+def test_unexpected_error_leaves_no_open_row():
+    store = TicketStore(":memory:")
+    thread, refusal = do_open(store, BoomChannel(), FakeUser(10))
+    assert thread is None and refusal
+    assert store.open_for_user(1, 10) is None
+
+
+def test_channel_without_threads_is_refused_without_a_row():
+    store = TicketStore(":memory:")
+    thread, refusal = do_open(store, NoThreadsChannel(), FakeUser(10))
+    assert thread is None and refusal
+    assert store.open_for_user(1, 10) is None
+
+
+def test_failed_add_user_deletes_the_orphan_thread():
+    store, channel = TicketStore(":memory:"), AddFailsChannel()
+    thread, refusal = do_open(store, channel, FakeUser(10))
+    assert thread is None and refusal
+    assert channel.threads[0].deleted and store.open_for_user(1, 10) is None
+
+
+def test_close_still_archives_when_the_log_channel_fails():
+    store, channel = TicketStore(":memory:"), FakeChannel()
+    thread, _ = do_open(store, channel, FakeUser(10))
+
+    class BadLog:
+        async def send(self, *a, **k):
+            raise discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "no")
+
+    assert run(close_ticket(store=store, thread=thread, closed_by=FakeUser(5), now=2000.0,
+                            log_channel=BadLog()))
+    assert thread.edits == [{"archived": True, "locked": True}]
+
+
+def test_deleted_thread_closes_the_row():
+    store, channel = TicketStore(":memory:"), FakeChannel()
+    thread, _ = do_open(store, channel, FakeUser(10))
+    assert store.close_ticket(thread.id, closed_by=0, closed_at=2000.0) is not None
+    assert store.open_for_user(1, 10) is None

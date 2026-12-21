@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+
 import discord
 
 from contain_support.store import TicketStore
@@ -34,9 +36,13 @@ async def open_ticket(
     except ValueError:
         return None, "Please pick a category and give your ticket a short subject."
 
+    if not hasattr(channel, "create_thread"):
+        return None, "Tickets can only be opened from a normal text channel."
+
     number = store.open_ticket(
         guild_id=guild_id, user_id=user.id, category=category, opened_at=now
     )
+    thread = None
     try:
         thread = await channel.create_thread(
             name=thread_name(number, user.name),
@@ -45,8 +51,11 @@ async def open_ticket(
             reason=f"Ticket #{number:04d} opened",
         )
         await thread.add_user(user)
-    except discord.HTTPException as exc:
+    except Exception as exc:  # noqa: BLE001 - any failure must free the user to retry
         store.discard(guild_id, number)
+        if thread is not None:
+            with contextlib.suppress(Exception):
+                await thread.delete()
         if isinstance(exc, discord.Forbidden):
             return None, "I can't create private threads here. Please ping a staff member."
         return None, "Discord refused to create the ticket. Please try again in a minute."
@@ -78,14 +87,23 @@ async def close_ticket(
     notice = f"Ticket closed by {closed_by.mention}."
     if reason:
         notice += f"\nReason: {reason.strip()[:500]}"
-    await thread.send(notice, allowed_mentions=discord.AllowedMentions.none())
+    try:
+        await thread.send(notice, allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException:
+        pass
     if log_channel is not None:
         entry = (
             f"Ticket #{row['number']:04d} ({row['category']}) opened by <@{row['user_id']}>, "
             f"closed by <@{closed_by.id}> after {format_duration(now - row['opened_at'])}."
         )
-        await log_channel.send(entry, allowed_mentions=discord.AllowedMentions.none())
-    await thread.edit(archived=True, locked=True)
+        try:
+            await log_channel.send(entry, allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            pass
+    try:
+        await thread.edit(archived=True, locked=True)
+    except discord.HTTPException:
+        pass
     return True
 
 

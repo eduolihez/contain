@@ -71,16 +71,21 @@ class TicketModal(discord.ui.Modal):
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True)
-        thread, refusal = await open_ticket(
-            store=self.rt.store, channel=interaction.channel, guild_id=interaction.guild.id,
-            user=interaction.user, category=self.category, subject=str(self.subject),
-            details=str(self.details) or "(no details given)", now=time.time(),
-            staff_role_ids=self.rt.config.staff_role_ids, controls=TicketControls(self.rt),
-        )
-        await interaction.followup.send(
-            refusal if thread is None else f"Your ticket is open: {thread.mention}",
-            ephemeral=True,
-        )
+        try:
+            thread, refusal = await open_ticket(
+                store=self.rt.store, channel=interaction.channel, guild_id=interaction.guild.id,
+                user=interaction.user, category=self.category, subject=str(self.subject),
+                details=str(self.details) or "(no details given)", now=time.time(),
+                staff_role_ids=self.rt.config.staff_role_ids, controls=TicketControls(self.rt),
+            )
+            text = refusal if thread is None else f"Your ticket is open: {thread.mention}"
+        except Exception:  # noqa: BLE001 - the user must always get an answer
+            text = "Something went wrong opening your ticket. Please try again in a minute."
+        await interaction.followup.send(text, ephemeral=True)
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        if not interaction.response.is_done():
+            await interaction.response.send_message("Something went wrong.", ephemeral=True)
 
 
 class CategorySelect(discord.ui.Select):
@@ -93,6 +98,10 @@ class CategorySelect(discord.ui.Select):
 
     async def callback(self, interaction: discord.Interaction) -> None:
         await interaction.response.send_modal(TicketModal(self.rt, self.values[0]))
+        try:  # reset the menu so the same category can be picked again
+            await interaction.message.edit(view=PanelView(self.rt))
+        except discord.HTTPException:
+            pass
 
 
 class PanelView(discord.ui.View):
@@ -163,8 +172,12 @@ def build_client(config: SupportConfig, *, db_path: str = "data/support.db") -> 
                 "with the support team. One open ticket per person."),
             color=AMBER,
         )
-        embed.set_footer(text="Contain Support stores ticket metadata for "
-                              f"{config.retention_days} days, never message text.")
+        embed.set_footer(text="The bot keeps ticket metadata for "
+                              f"{config.retention_days} days. The thread itself stays in Discord.")
+        if not isinstance(interaction.channel, discord.TextChannel):
+            await interaction.response.send_message(
+                "Post the panel in a normal text channel.", ephemeral=True)
+            return
         await interaction.channel.send(embed=embed, view=PanelView(rt))
         await interaction.response.send_message("Panel posted.", ephemeral=True)
 
@@ -209,6 +222,11 @@ def build_client(config: SupportConfig, *, db_path: str = "data/support.db") -> 
     async def setup_hook() -> None:
         client.add_view(PanelView(rt))
         client.add_view(TicketControls(rt))
+
+    @client.event
+    async def on_raw_thread_delete(payload: discord.RawThreadDeleteEvent) -> None:
+        store = rt.store
+        store.close_ticket(payload.thread_id, closed_by=0, closed_at=time.time())
 
     @client.event
     async def on_ready() -> None:

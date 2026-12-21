@@ -17,7 +17,7 @@ happened afterwards.
 - Detect a compromised account (sudden spam of the same link across channels)
   and time it out, strip its roles, and alert moderators.
 - Detect scam waves and contain them before they spread.
-- `/honeypot set #channel` (admins only): Contain posts a big notice there, and anyone who writes in it is kicked after a DM explaining why. Moderators and bots are exempt. Needs the Kick Members permission.
+- `/honeypot set` (admins only): Contain creates a `#honeypot` channel with a big notice, and anyone who writes in it is kicked after a DM explaining why. Moderators and bots are exempt. `/honeypot off` deletes the channel. Needs the Kick Members and Manage Channels permissions.
 
 **Forensics for moderators**
 - `/incident member:@user` (moderators only, reply visible only to you) builds a timeline from the audit log and Contain's own incident log. It needs the View Audit Log permission and reads the audit log live; nothing from it is stored.

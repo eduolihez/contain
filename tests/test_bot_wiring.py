@@ -123,3 +123,86 @@ def test_only_the_message_content_intent_is_privileged():
 
     i = build_intents()
     assert i.message_content and not i.members and not i.presences
+
+
+def test_audit_entry_whose_target_cannot_be_resolved_is_skipped():
+    import datetime as dt
+    from types import SimpleNamespace as NS
+
+    from contain.bot import audit_events
+
+    class Broken:
+        action = NS(name="role_update")
+        created_at = dt.datetime(2026, 1, 1, tzinfo=dt.UTC)
+        reason = None
+
+        @property
+        def target(self):
+            raise TypeError("int() argument must be ... not 'NoneType'")
+
+    assert audit_events([Broken()], user_id=10) == []
+
+
+class FakeChannel:
+    def __init__(self, cid, name):
+        self.id, self.name, self.sent, self.deleted = cid, name, [], False
+
+    async def send(self, text):
+        self.sent.append(text)
+
+    async def delete(self, *, reason=None):
+        self.deleted = True
+
+
+class FakeGuild:
+    def __init__(self):
+        self.id, self.default_role, self.me, self.channels = 1, "everyone", "me", {}
+        self.overwrites = None
+
+    async def create_text_channel(self, name, *, overwrites=None, position=None, reason=None):
+        self.overwrites = overwrites
+        ch = FakeChannel(100 + len(self.channels), name)
+        self.channels[ch.id] = ch
+        return ch
+
+    def get_channel(self, cid):
+        return self.channels.get(cid)
+
+
+def test_honeypot_set_creates_the_channel_and_posts_the_notice():
+    from contain.bot import HONEYPOT_NOTICE, create_honeypot
+
+    g, store = FakeGuild(), Store(":memory:")
+    ch = asyncio.run(create_honeypot(g, store, name="honeypot"))
+    assert ch.name == "honeypot" and ch.sent == [HONEYPOT_NOTICE]
+    assert store.honeypot_channel(1) == ch.id
+    assert g.overwrites["everyone"].send_messages is True
+    assert g.overwrites["everyone"].view_channel is True
+
+
+def test_honeypot_set_twice_reuses_the_existing_channel():
+    from contain.bot import create_honeypot
+
+    g, store = FakeGuild(), Store(":memory:")
+    first = asyncio.run(create_honeypot(g, store, name="honeypot"))
+    again = asyncio.run(create_honeypot(g, store, name="honeypot"))
+    assert again is first and len(g.channels) == 1
+
+
+def test_honeypot_off_deletes_the_channel_and_forgets_it():
+    from contain.bot import create_honeypot, remove_honeypot
+
+    g, store = FakeGuild(), Store(":memory:")
+    ch = asyncio.run(create_honeypot(g, store, name="honeypot"))
+    assert asyncio.run(remove_honeypot(g, store)) is True
+    assert ch.deleted and store.honeypot_channel(1) is None
+
+
+def test_honeypot_off_when_channel_was_already_deleted():
+    from contain.bot import remove_honeypot
+
+    g, store = FakeGuild(), Store(":memory:")
+    store.set_honeypot(1, 555)
+    assert asyncio.run(remove_honeypot(g, store)) is True
+    assert store.honeypot_channel(1) is None
+    assert asyncio.run(remove_honeypot(g, store)) is False

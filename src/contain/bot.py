@@ -72,13 +72,49 @@ def audit_events(entries, *, user_id: int) -> list[Event]:
     """Turn audit-log entries about one member into timeline events."""
     events = []
     for e in entries:
-        if e.target is None or getattr(e.target, "id", None) != user_id:
+        try:
+            target = e.target
+        except (TypeError, ValueError, AttributeError):
+            # discord.py fails to build targets for some entries (no target id): skip them.
+            continue
+        if target is None or getattr(target, "id", None) != user_id:
             continue
         text = str(e.action.name).replace("_", " ")
         if e.reason:
             text += f" ({e.reason})"
         events.append(Event(e.created_at.timestamp(), "audit", text))
     return events
+
+
+async def create_honeypot(guild, store: Store, *, name: str):
+    """Create the trap channel (or reuse the current one), post the notice, remember it."""
+    current = store.honeypot_channel(guild.id)
+    existing = current and guild.get_channel(current)
+    if existing:
+        return existing
+    overwrites = {
+        guild.default_role: discord.PermissionOverwrite(
+            view_channel=True, send_messages=True, read_message_history=True),
+        guild.me: discord.PermissionOverwrite(
+            view_channel=True, send_messages=True, manage_messages=True),
+    }
+    channel = await guild.create_text_channel(
+        name, overwrites=overwrites, position=0, reason="Contain: honeypot channel")
+    await channel.send(HONEYPOT_NOTICE)
+    store.set_honeypot(guild.id, channel.id)
+    return channel
+
+
+async def remove_honeypot(guild, store: Store) -> bool:
+    """Delete the trap channel (and its notice with it). False if no honeypot was set."""
+    current = store.honeypot_channel(guild.id)
+    if current is None:
+        return False
+    channel = guild.get_channel(current)
+    if channel is not None:
+        await channel.delete(reason="Contain: honeypot turned off")
+    store.clear_honeypot(guild.id)
+    return True
 
 
 class DiscordActions:
@@ -166,29 +202,31 @@ def build_client(config: Config) -> discord.Client:
         default_permissions=discord.Permissions(administrator=True), guild_only=True,
     )
 
-    @honeypot.command(name="set", description="Make a channel the honeypot and post the notice.")
-    @app_commands.describe(channel="The trap channel")
-    async def honeypot_set(
-        interaction: discord.Interaction, channel: discord.TextChannel
-    ) -> None:
+    @honeypot.command(name="set", description="Create the trap channel and post the notice.")
+    @app_commands.describe(name="Channel name (default: honeypot)")
+    async def honeypot_set(interaction: discord.Interaction, name: str = "honeypot") -> None:
         await interaction.response.defer(ephemeral=True)
         try:
-            await channel.send(HONEYPOT_NOTICE)
+            channel = await create_honeypot(interaction.guild, store, name=name)
         except discord.Forbidden:
             await interaction.followup.send(
-                "I cannot send messages in that channel. Give me Send Messages there first.",
-                ephemeral=True)
+                "I cannot create the channel. Give me Manage Channels first.", ephemeral=True)
             return
-        store.set_honeypot(interaction.guild.id, channel.id)
         await interaction.followup.send(
-            f"Honeypot is on in {channel.mention}. Make sure @everyone can send messages "
-            "there, and that my role is above the members I should be able to kick.",
-            ephemeral=True)
+            f"Honeypot is on in {channel.mention}. Make sure my role is above the members "
+            "I should be able to kick.", ephemeral=True)
 
-    @honeypot.command(name="off", description="Turn the honeypot off.")
+    @honeypot.command(name="off", description="Turn the honeypot off and delete its channel.")
     async def honeypot_off(interaction: discord.Interaction) -> None:
-        store.clear_honeypot(interaction.guild.id)
-        await interaction.response.send_message("Honeypot is off.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+        try:
+            removed = await remove_honeypot(interaction.guild, store)
+        except discord.Forbidden:
+            await interaction.followup.send(
+                "I cannot delete the channel. Give me Manage Channels first.", ephemeral=True)
+            return
+        text = "Honeypot is off and its channel is gone." if removed else "No honeypot was set."
+        await interaction.followup.send(text, ephemeral=True)
 
     tree.add_command(honeypot)
 

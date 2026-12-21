@@ -1,0 +1,113 @@
+"""Ticket actions on private threads. Discord objects come in as arguments, so tests use fakes."""
+
+from __future__ import annotations
+
+import discord
+
+from contain_support.store import TicketStore
+from contain_support.tickets import (
+    clean_subject,
+    format_duration,
+    open_refusal,
+    parse_category,
+    thread_name,
+)
+
+DETAILS_MAX = 1500
+
+
+async def open_ticket(
+    *, store: TicketStore, channel, guild_id: int, user, category: str, subject: str,
+    details: str, now: float, staff_role_ids: tuple[int, ...] = (), controls=None,
+):
+    """Create the private thread. Returns (thread, None) or (None, reason to show the user)."""
+    refusal = open_refusal(
+        has_open=store.open_for_user(guild_id, user.id) is not None,
+        last_opened_at=store.last_opened_at(guild_id, user.id),
+        now=now,
+    )
+    if refusal:
+        return None, refusal
+    try:
+        category = parse_category(category)
+        subject = clean_subject(subject)
+    except ValueError:
+        return None, "Please pick a category and give your ticket a short subject."
+
+    number = store.open_ticket(
+        guild_id=guild_id, user_id=user.id, category=category, opened_at=now
+    )
+    try:
+        thread = await channel.create_thread(
+            name=thread_name(number, user.name),
+            type=discord.ChannelType.private_thread,
+            invitable=False,
+            reason=f"Ticket #{number:04d} opened",
+        )
+        await thread.add_user(user)
+    except discord.HTTPException as exc:
+        store.discard(guild_id, number)
+        if isinstance(exc, discord.Forbidden):
+            return None, "I can't create private threads here. Please ping a staff member."
+        return None, "Discord refused to create the ticket. Please try again in a minute."
+
+    store.set_thread(guild_id, number, thread_id=thread.id)
+    staff = " ".join(f"<@&{role_id}>" for role_id in staff_role_ids)
+    body = (
+        f"{user.mention} {staff}".rstrip()
+        + f"\n**{category}** · {subject}\n\n{details.strip()[:DETAILS_MAX]}\n\n"
+        "Staff will reply here. Use the buttons to claim or close this ticket."
+    )
+    kwargs = {
+        "allowed_mentions": discord.AllowedMentions(
+            everyone=False, users=[user], roles=[discord.Object(id=r) for r in staff_role_ids]
+        )
+    }
+    if controls is not None:
+        kwargs["view"] = controls
+    await thread.send(body, **kwargs)
+    return thread, None
+
+
+async def close_ticket(
+    *, store: TicketStore, thread, closed_by, now: float, log_channel, reason: str | None = None
+) -> bool:
+    row = store.close_ticket(thread.id, closed_by=closed_by.id, closed_at=now)
+    if row is None:
+        return False
+    notice = f"Ticket closed by {closed_by.mention}."
+    if reason:
+        notice += f"\nReason: {reason.strip()[:500]}"
+    await thread.send(notice, allowed_mentions=discord.AllowedMentions.none())
+    if log_channel is not None:
+        entry = (
+            f"Ticket #{row['number']:04d} ({row['category']}) opened by <@{row['user_id']}>, "
+            f"closed by <@{closed_by.id}> after {format_duration(now - row['opened_at'])}."
+        )
+        await log_channel.send(entry, allowed_mentions=discord.AllowedMentions.none())
+    await thread.edit(archived=True, locked=True)
+    return True
+
+
+async def claim_ticket(*, store: TicketStore, thread, staff) -> bool:
+    if not store.claim(thread.id, staff_id=staff.id):
+        return False
+    await thread.send(
+        f"{staff.mention} is handling this ticket.",
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+    return True
+
+
+async def add_member(*, store: TicketStore, thread, user) -> bool:
+    if (row := store.by_thread(thread.id)) is None or row["status"] != "open":
+        return False
+    await thread.add_user(user)
+    return True
+
+
+async def remove_member(*, store: TicketStore, thread, user) -> bool:
+    if (row := store.by_thread(thread.id)) is None or row["status"] != "open":
+        return False
+    await thread.remove_user(user)
+    return True

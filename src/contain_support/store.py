@@ -97,3 +97,11 @@ class TicketStore:
         )
         self._db.commit()
         return cur.rowcount
+
+    def discard(self, guild_id: int, number: int) -> None:
+        """Forget a ticket whose thread could not be created."""
+        self._db.execute(
+            "DELETE FROM tickets WHERE guild_id = ? AND number = ? AND thread_id IS NULL",
+            (guild_id, number),
+        )
+        self._db.commit()

@@ -22,6 +22,12 @@ happened afterwards.
 **Forensics for moderators**
 - `/incident` builds a timeline from the audit log and recent activity.
 
+## How detection works
+
+If one member posts the same message in 3 or more channels within 60 seconds, Contain times them out for an hour, deletes the copies, DMs them recovery steps and alerts your moderators. Bots, webhooks and members who can moderate are never touched.
+
+To compare messages, Contain needs the Message Content intent. It hashes each message in memory and keeps only the hash and metadata of confirmed incidents, never the text.
+
 ## Privacy
 
 Contain stores hashes and metadata only, never message content, and purges

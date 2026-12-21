@@ -1,0 +1,102 @@
+"""Glue between discord.py events and the detection core."""
+
+from __future__ import annotations
+
+import time
+from datetime import timedelta
+
+import discord
+from discord.ext import tasks
+
+from contain.config import Config
+from contain.detector import Hit, SpamDetector
+from contain.fingerprint import fingerprint
+from contain.responder import Actions, is_exempt, respond
+from contain.store import Store
+
+
+async def handle_message(
+    *, detector: SpamDetector, store: Store, actions: Actions, now: float, guild_id: int,
+    channel_id: int, message_id: int, user_id: int, content: str, is_bot: bool,
+    is_webhook: bool, can_moderate: bool,
+) -> Hit | None:
+    if is_exempt(is_bot=is_bot, is_webhook=is_webhook, can_moderate=can_moderate):
+        return None
+    fp = fingerprint(content)
+    if fp is None:
+        return None
+    hit = detector.observe(
+        guild_id=guild_id, user_id=user_id, channel_id=channel_id, message_id=message_id,
+        fingerprint=fp, now=now,
+    )
+    if hit is not None:
+        await respond(hit, actions=actions, store=store, now=now)
+    return hit
+
+
+class DiscordActions:
+    def __init__(self, client: discord.Client, mod_log_channel_id: int | None) -> None:
+        self.client = client
+        self.mod_log_channel_id = mod_log_channel_id
+
+    async def timeout(self, guild_id: int, user_id: int, minutes: int) -> None:
+        guild = self.client.get_guild(guild_id)
+        member = guild and (guild.get_member(user_id) or await guild.fetch_member(user_id))
+        if member is None:
+            raise LookupError("member not found")
+        await member.timeout(timedelta(minutes=minutes), reason="Contain: compromised account")
+
+    async def delete_message(self, channel_id: int, message_id: int) -> None:
+        channel = self.client.get_channel(channel_id)
+        if channel is None:
+            raise LookupError("channel not found")
+        await channel.get_partial_message(message_id).delete()
+
+    async def dm(self, user_id: int, text: str) -> None:
+        user = self.client.get_user(user_id) or await self.client.fetch_user(user_id)
+        await user.send(text)
+
+    async def alert(self, guild_id: int, text: str) -> None:
+        if self.mod_log_channel_id is None:
+            return
+        channel = self.client.get_channel(self.mod_log_channel_id)
+        if channel is not None:
+            await channel.send(text, allowed_mentions=discord.AllowedMentions.none())
+
+
+def build_client(config: Config) -> discord.Client:
+    # message_content is privileged: Contain hashes text in memory to compare messages and
+    # never stores it.
+    intents = discord.Intents.default()
+    intents.members = True
+    intents.message_content = True
+    client = discord.Client(intents=intents)
+    detector = SpamDetector()
+    store = Store("data/contain.db")
+    actions = DiscordActions(client, config.mod_log_channel_id)
+
+    @tasks.loop(hours=24)
+    async def purge() -> None:
+        store.purge_older_than(now=time.time(), retention_days=config.retention_days)
+
+    @client.event
+    async def on_ready() -> None:
+        print(f"Contain is online as {client.user}")
+        if not purge.is_running():
+            purge.start()
+
+    @client.event
+    async def on_message(message: discord.Message) -> None:
+        if message.guild is None:
+            return
+        perms = message.author.guild_permissions if hasattr(message.author, "guild_permissions") else None
+        await handle_message(
+            detector=detector, store=store, actions=actions, now=time.time(),
+            guild_id=message.guild.id, channel_id=message.channel.id, message_id=message.id,
+            user_id=message.author.id, content=message.content, is_bot=message.author.bot,
+            is_webhook=message.webhook_id is not None,
+            can_moderate=bool(perms and (perms.administrator or perms.moderate_members
+                                         or perms.manage_messages)),
+        )
+
+    return client

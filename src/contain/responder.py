@@ -1,0 +1,67 @@
+"""What Contain does once a compromised account is spotted."""
+
+from __future__ import annotations
+
+import logging
+from typing import Protocol
+
+from contain.detector import Hit
+from contain.store import Store
+
+log = logging.getLogger(__name__)
+
+TIMEOUT_MINUTES = 60
+
+RECOVERY_DM = (
+    "Hi, this is Contain, the security bot of a server you are in. Your account just posted "
+    "the same message in several channels, which usually means it was compromised. We put you "
+    "on a short timeout and removed those messages. You have not been banned.\n\n"
+    "To secure your account:\n"
+    "1. Change your password now.\n"
+    "2. Log out of all devices (User Settings > Devices).\n"
+    "3. Turn on 2FA with an authenticator app.\n"
+    "4. Do not click the link you may have opened.\n\n"
+    "Once you are safe, tell the server team and they will lift the timeout."
+)
+
+
+class Actions(Protocol):
+    async def timeout(self, guild_id: int, user_id: int, minutes: int) -> None: ...
+    async def delete_message(self, channel_id: int, message_id: int) -> None: ...
+    async def dm(self, user_id: int, text: str) -> None: ...
+    async def alert(self, guild_id: int, text: str) -> None: ...
+
+
+def is_exempt(*, is_bot: bool, is_webhook: bool, can_moderate: bool) -> bool:
+    return is_bot or is_webhook or can_moderate
+
+
+async def respond(hit: Hit, *, actions: Actions, store: Store, now: float) -> str:
+    failed: list[str] = []
+
+    async def step(name: str, coro) -> None:
+        try:
+            await coro
+        except Exception:  # noqa: BLE001 - one failed step must not skip the rest
+            log.warning("step %s failed", name)
+            failed.append(name)
+
+    await step("timeout", actions.timeout(hit.guild_id, hit.user_id, TIMEOUT_MINUTES))
+    for channel_id, message_id in hit.message_ids:
+        await step("delete", actions.delete_message(channel_id, message_id))
+    await step("dm", actions.dm(hit.user_id, RECOVERY_DM))
+
+    label = "partial" if failed else "timeout+delete"
+    store.record_incident(hit, action=label, created_at=now)
+
+    text = (
+        f"Compromised account suspected: <@{hit.user_id}> posted the same message in "
+        f"{len(hit.channel_ids)} channels within a minute. Action: {label}."
+    )
+    if failed:
+        text += " Failed steps: " + ", ".join(dict.fromkeys(failed)) + "."
+    try:
+        await actions.alert(hit.guild_id, text)
+    except Exception:  # noqa: BLE001
+        log.warning("could not post the moderator alert")
+    return label

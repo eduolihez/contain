@@ -69,3 +69,20 @@ def test_scam_link_from_moderator_is_ignored():
 def test_scam_link_short_message_still_caught():
     det, store, actions = SpamDetector(), Store(":memory:"), FakeActions()
     assert send(det, store, actions, ch=5, msg=50, content="dlscord.gift/a http://dlscord.gift") is not None
+
+
+def test_audit_entries_are_filtered_to_the_target_and_named():
+    import datetime as dt
+    from types import SimpleNamespace as NS
+
+    from contain.bot import audit_events
+
+    when = dt.datetime(2026, 1, 1, tzinfo=dt.UTC)
+    entries = [
+        NS(target=NS(id=10), action=NS(name="member_update"), created_at=when, reason="spam"),
+        NS(target=NS(id=99), action=NS(name="ban"), created_at=when, reason=None),
+        NS(target=None, action=NS(name="kick"), created_at=when, reason=None),
+    ]
+    ev = audit_events(entries, user_id=10)
+    assert len(ev) == 1 and ev[0].source == "audit"
+    assert "member update" in ev[0].text and "spam" in ev[0].text

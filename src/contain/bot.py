@@ -7,6 +7,7 @@ import time
 from datetime import timedelta
 
 import discord
+from discord import app_commands
 from discord.ext import tasks
 
 from contain.config import Config
@@ -15,6 +16,7 @@ from contain.fingerprint import fingerprint
 from contain.responder import Actions, is_exempt, respond
 from contain.scamdomains import scam_domains_in
 from contain.store import Store
+from contain.timeline import Event, build_timeline, incident_events, render
 
 
 async def handle_message(
@@ -41,6 +43,19 @@ async def handle_message(
     if hit is not None:
         await respond(hit, actions=actions, store=store, now=now)
     return hit
+
+
+def audit_events(entries, *, user_id: int) -> list[Event]:
+    """Turn audit-log entries about one member into timeline events."""
+    events = []
+    for e in entries:
+        if e.target is None or getattr(e.target, "id", None) != user_id:
+            continue
+        text = str(e.action.name).replace("_", " ")
+        if e.reason:
+            text += f" ({e.reason})"
+        events.append(Event(e.created_at.timestamp(), "audit", text))
+    return events
 
 
 class DiscordActions:
@@ -80,6 +95,7 @@ def build_client(config: Config) -> discord.Client:
     intents.members = True
     intents.message_content = True
     client = discord.Client(intents=intents)
+    tree = app_commands.CommandTree(client)
     detector = SpamDetector()
     store = Store("data/contain.db")
     actions = DiscordActions(client, config.mod_log_channel_id)
@@ -88,9 +104,33 @@ def build_client(config: Config) -> discord.Client:
     async def purge() -> None:
         store.purge_older_than(now=time.time(), retention_days=config.retention_days)
 
+    @tree.command(name="incident", description="Show what happened to a member: a timeline.")
+    @app_commands.describe(member="The member to look into")
+    @app_commands.default_permissions(moderate_members=True)
+    @app_commands.guild_only()
+    async def incident(interaction: discord.Interaction, member: discord.Member) -> None:
+        await interaction.response.defer(ephemeral=True)
+        audit: list[Event] = []
+        note = f"Contain keeps incident metadata for {config.retention_days} days."
+        try:
+            entries = [e async for e in interaction.guild.audit_logs(limit=100)]
+            audit = audit_events(entries, user_id=member.id)
+            note += " The audit log reaches back about 45 days."
+        except discord.Forbidden:
+            note += " Audit log unavailable: Contain needs the View Audit Log permission."
+        mine = incident_events(store.list_incidents(interaction.guild.id), user_id=member.id)
+        embed = discord.Embed(
+            title=f"Incident timeline: {member.display_name}",
+            description=render(build_timeline(mine, audit)),
+            color=0x2DD4BF,
+        )
+        embed.set_footer(text=note)
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
     @client.event
     async def on_ready() -> None:
         print(f"Contain is online as {client.user}")
+        await tree.sync()
         if not purge.is_running():
             purge.start()
 

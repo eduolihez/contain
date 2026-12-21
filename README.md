@@ -20,7 +20,7 @@ happened afterwards.
 - Honeypot channel: anyone who writes there is kicked, with a clear notice.
 
 **Forensics for moderators**
-- `/incident` builds a timeline from the audit log and recent activity.
+- `/incident member:@user` (moderators only, reply visible only to you) builds a timeline from the audit log and Contain's own incident log. It needs the View Audit Log permission and reads the audit log live; nothing from it is stored.
 
 ## How detection works
 

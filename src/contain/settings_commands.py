@@ -17,8 +17,13 @@ Seconds = app_commands.Range[int, *LIMITS["spam_window_seconds"]]
 Minutes = app_commands.Range[int, *LIMITS["timeout_minutes"]]
 Kicks = app_commands.Range[int, *LIMITS["kick_limit"]]
 KickMinutes = app_commands.Range[int, *LIMITS["kick_window_minutes"]]
+ModActions = app_commands.Range[int, *LIMITS["mod_action_limit"]]
+ModSeconds = app_commands.Range[int, *LIMITS["mod_window_seconds"]]
 
 ADMINS_ONLY = "Only the server owner or an administrator can do this."
+# A hacked administrator must not be able to turn off what watches them.
+OWNER_SETTINGS = {"mod_watch", "mod_action_limit", "mod_window_seconds"}
+OWNER_ONLY = "Only the server owner can change how I watch moderators."
 
 
 def can_configure(user, guild) -> bool:
@@ -33,20 +38,27 @@ def describe(settings: GuildSettings) -> str:
     kicks = "off"
     if settings.kick_ban:
         kicks = f"{settings.kick_limit} kicks within {span(settings.kick_window_minutes * 60)}"
+    moderators = "off"
+    if settings.mod_watch:
+        moderators = (f"spam, scam links, or {settings.mod_action_limit} bans, kicks or "
+                      f"deletions within {span(settings.mod_window_seconds)}")
     return "\n".join((
         f"**Detection:** the same message in {settings.spam_channels} channels within {window}",
         f"**Timeout:** {span(settings.timeout_minutes * 60)}",
         f"**Alerts:** {alerts}",
         f"**Ban after repeated kicks:** {kicks}",
+        f"**Lock moderator accounts after:** {moderators}",
     ))
 
 
 def missing_permissions(settings: GuildSettings, mine: discord.Permissions) -> str:
     needed = {"view_audit_log", "ban_members"} if settings.kick_ban else set()
+    if settings.mod_watch:
+        needed |= {"view_audit_log", "manage_roles", "moderate_members"}
     missing = [n.replace("_", " ").title() for n in sorted(needed) if not getattr(mine, n)]
     if not missing:
         return ""
-    return (f"\n\nThis won't work yet: I'm missing {' and '.join(missing)}. "
+    return (f"\n\nThis won't work yet: I'm missing {', '.join(missing)}. "
             "Give my role what's missing in Server Settings > Roles.")
 
 
@@ -55,6 +67,8 @@ def change_settings(store: Store, guild, user, *, retention_days: int = 30, **ch
     if not can_configure(user, guild):
         return ADMINS_ONLY
     given = {name: value for name, value in changes.items() if value is not None}
+    if OWNER_SETTINGS & given.keys() and user.id != guild.owner_id:
+        return OWNER_ONLY
     try:
         settings = replace(store.settings(guild.id), **given)
     except ValueError as exc:
@@ -111,5 +125,18 @@ def build_settings_group(store: Store, retention_days: int = 30) -> app_commands
     ) -> None:
         await change(interaction, kick_ban=enabled, kick_limit=kicks,
                      kick_window_minutes=minutes)
+
+    @group.command(name="moderators", description="Lock moderator accounts that look hacked.")
+    @app_commands.describe(
+        enabled="Turn it on or off (default off). Only the server owner can change this",
+        actions="Lock at this many bans, kicks or deletions (default 3)",
+        seconds="Within this many seconds (default 60)",
+    )
+    async def moderators(
+        interaction: discord.Interaction, enabled: bool,
+        actions: ModActions | None = None, seconds: ModSeconds | None = None,
+    ) -> None:
+        await change(interaction, mod_watch=enabled, mod_action_limit=actions,
+                     mod_window_seconds=seconds)
 
     return group

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 
 from contain.detector import Hit
@@ -42,6 +43,16 @@ CREATE TABLE IF NOT EXISTS kicks (
 )
 """
 
+_SAVED_ROLES = """
+CREATE TABLE IF NOT EXISTS saved_roles (
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    role_ids TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (guild_id, user_id)
+)
+"""
+
 
 class Store:
     def __init__(self, path: str) -> None:
@@ -51,6 +62,7 @@ class Store:
         self._db.execute(_HONEYPOT)
         self._db.execute(_SETTINGS)
         self._db.execute(_KICKS)
+        self._db.execute(_SAVED_ROLES)
         self._db.commit()
 
     def columns(self) -> list[str]:
@@ -73,7 +85,7 @@ class Store:
         oldest = (now - retention_days * 86400.0,)
         removed = sum(
             self._db.execute(f"DELETE FROM {table} WHERE created_at < ?", oldest).rowcount
-            for table in ("incidents", "kicks")
+            for table in ("incidents", "kicks", "saved_roles")
         )
         self._db.commit()
         return removed
@@ -114,6 +126,36 @@ class Store:
             "SELECT COUNT(*) FROM kicks WHERE guild_id = ? AND user_id = ? AND created_at >= ?",
             (guild_id, user_id, since),
         ).fetchone()[0]
+
+    def saved_roles(self, guild_id: int, user_id: int) -> tuple[int, ...]:
+        row = self._db.execute(
+            "SELECT role_ids FROM saved_roles WHERE guild_id = ? AND user_id = ?",
+            (guild_id, user_id),
+        ).fetchone()
+        return tuple(json.loads(row[0])) if row else ()
+
+    def save_roles(
+        self, guild_id: int, user_id: int, role_ids: tuple[int, ...], *, now: float,
+    ) -> None:
+        """Add to what is saved: a second lock must not lose the roles of the first one."""
+        merged = dict.fromkeys((*self.saved_roles(guild_id, user_id), *role_ids))
+        self._db.execute(
+            "INSERT OR REPLACE INTO saved_roles (guild_id, user_id, role_ids, created_at)"
+            " VALUES (?, ?, ?, ?)", (guild_id, user_id, json.dumps(list(merged)), now),
+        )
+        self._db.commit()
+
+    def keep_saved_roles(self, guild_id: int, user_id: int, role_ids: tuple[int, ...]) -> None:
+        """Keep only these; the date stays, so the retention period does not start again."""
+        who = (guild_id, user_id)
+        if role_ids:
+            self._db.execute(
+                "UPDATE saved_roles SET role_ids = ? WHERE guild_id = ? AND user_id = ?",
+                (json.dumps(list(role_ids)), *who))
+        else:
+            self._db.execute(
+                "DELETE FROM saved_roles WHERE guild_id = ? AND user_id = ?", who)
+        self._db.commit()
 
     def forget_kicks(self, guild_id: int, user_id: int) -> None:
         self._db.execute(

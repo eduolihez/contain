@@ -14,8 +14,10 @@ LIMITS = {
     "timeout_minutes": (1, 28 * 24 * 60),
     "kick_limit": (2, 10),
     "kick_window_minutes": (10, 30 * 24 * 60),
+    "mod_action_limit": (2, 10),
+    "mod_window_seconds": (10, 600),
 }
-SWITCHES = ("kick_ban",)
+SWITCHES = ("kick_ban", "mod_watch")
 
 
 @dataclass(frozen=True)
@@ -27,6 +29,9 @@ class GuildSettings:
     kick_ban: bool = False  # ban an account that gets kicked kick_limit times in the window
     kick_limit: int = 3
     kick_window_minutes: int = 24 * 60
+    mod_watch: bool = False  # treat moderators' accounts as hackable too
+    mod_action_limit: int = 3
+    mod_window_seconds: int = 60
 
     def __post_init__(self) -> None:
         for name, (low, high) in LIMITS.items():

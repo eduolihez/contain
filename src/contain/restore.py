@@ -1,0 +1,53 @@
+"""/restore: give a moderator back the roles Contain removed."""
+
+from __future__ import annotations
+
+import discord
+
+from contain.settings_commands import ADMINS_ONLY, can_configure
+from contain.store import Store
+
+
+async def restore(store: Store, guild, actor, user_id: int) -> str:
+    """Return the saved roles and end the timeout; whatever fails stays saved."""
+    if not can_configure(actor, guild):
+        return ADMINS_ONLY
+    if actor.id == user_id:
+        return "You can't restore your own roles. Ask the server owner or another administrator."
+    saved = store.saved_roles(guild.id, user_id)
+    if not saved:
+        return f"There are no saved roles for <@{user_id}>."
+    try:
+        member = await guild.fetch_member(user_id)
+    except discord.NotFound:
+        return f"<@{user_id}> is not in the server. I'll keep their roles saved for now."
+
+    existing = [role for role in map(guild.get_role, saved) if role is not None]
+    # Discord doesn't let an administrator hand out roles at or above their own. Neither do we.
+    allowed = [r for r in existing if r.is_assignable()
+               and (actor.id == guild.owner_id or r < actor.top_role)]
+    left = [r for r in existing if r not in allowed]
+    reason, notes = f"Contain: /restore by {actor.id}", []
+    try:
+        await member.timeout(None, reason=reason)
+    except discord.HTTPException:
+        notes.append("I couldn't end their timeout, so do that by hand.")
+    if allowed:
+        try:
+            await member.add_roles(*allowed, reason=reason, atomic=False)
+        except discord.HTTPException:
+            refused = ("Discord didn't let me give the roles back. Check that I have Manage "
+                       "Roles and that my role is above theirs. The roles are still saved.")
+            return " ".join((refused, *notes))
+        notes.insert(0, f"<@{user_id}> has these roles back: {_names(allowed)}.")
+    store.keep_saved_roles(guild.id, user_id, tuple(r.id for r in left))
+    if left:
+        notes.append(f"I couldn't return {_names(left)}, because of where those roles are in "
+                     "the list. The server owner can add them by hand.")
+    if len(existing) < len(saved):
+        notes.append("Some of their old roles no longer exist.")
+    return " ".join(notes)
+
+
+def _names(roles) -> str:
+    return ", ".join(discord.utils.escape_markdown(role.name) for role in roles)

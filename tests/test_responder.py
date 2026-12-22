@@ -3,6 +3,7 @@ import asyncio
 from contain.detector import Hit
 from contain.responder import (
     TIMEOUT_MINUTES,
+    Power,
     honeypot_dm,
     is_exempt,
     recovery_dm,
@@ -13,14 +14,16 @@ from contain.store import Store
 
 HIT = Hit(9, 1, "abc", (1, 2, 3), ((1, 11), (2, 12), (3, 13)))
 SERVER = "Contain | Support"
+OWNER = 42
 BUILDERS = (recovery_dm, scam_dm, honeypot_dm)
 
 
 class FakeActions:
-    def __init__(self, fail=(), *, bannable=True, bots=()):
+    def __init__(self, fail=(), *, bannable=True, bots=(), power=None):
         self.fail = set(fail)
         self.calls = []
         self.bannable, self.bots = bannable, bots
+        self.roles = power or Power(removable=(11, 12))
 
     async def _do(self, name, *args):
         self.calls.append((name, *args))
@@ -50,6 +53,16 @@ class FakeActions:
 
     async def can_ban(self, guild_id, user_id):
         return self.bannable
+
+    def owner_id(self, guild_id):
+        return OWNER
+
+    async def power(self, guild_id, user_id):
+        await self._do("power", guild_id, user_id)
+        return self.roles
+
+    async def remove_roles(self, guild_id, user_id, role_ids):
+        await self._do("remove_roles", guild_id, user_id, tuple(role_ids))
 
     async def is_bot(self, user_id):
         return user_id in self.bots

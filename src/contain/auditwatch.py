@@ -4,18 +4,29 @@ from __future__ import annotations
 
 import discord
 
-from contain.responder import Actions, respond_repeat_kicks
+from contain.detector import Hit, SpamDetector
+from contain.responder import Actions, respond_moderator, respond_repeat_kicks
 from contain.store import Store
 
 Action = discord.AuditLogAction
+# What a hacked moderator account does to wreck a server.
+DESTRUCTIVE = {
+    Action.kick, Action.ban, Action.member_prune, Action.channel_delete, Action.role_delete,
+}
 
 
-async def handle_audit_entry(entry, *, store: Store, actions: Actions, bot_id: int) -> None:
-    target_id = getattr(entry.target, "id", None)
-    if entry.action is Action.kick and target_id:
-        await _handle_kick(entry, target_id, store=store, actions=actions)
-    elif entry.action is Action.ban and target_id:
-        store.forget_kicks(entry.guild.id, target_id)
+async def handle_audit_entry(
+    entry, *, store: Store, actions: Actions, bot_id: int, watch: SpamDetector,
+) -> None:
+    if entry.action in (Action.kick, Action.ban):  # discord.py can't build every other target
+        target_id = getattr(entry.target, "id", None)
+        if target_id and entry.action is Action.kick:
+            await _handle_kick(entry, target_id, store=store, actions=actions)
+        elif target_id:
+            store.forget_kicks(entry.guild.id, target_id)
+    # Contain kicks and bans too: counting itself would make it act against itself.
+    if entry.action in DESTRUCTIVE and entry.user_id not in (None, bot_id):
+        await _watch_moderator(entry, store=store, actions=actions, watch=watch)
 
 
 async def _handle_kick(entry, user_id: int, *, store: Store, actions: Actions) -> None:
@@ -31,3 +42,20 @@ async def _handle_kick(entry, user_id: int, *, store: Store, actions: Actions) -
         return
     await respond_repeat_kicks(
         guild_id, user_id, actions=actions, store=store, now=at, settings=settings)
+
+
+async def _watch_moderator(
+    entry, *, store: Store, actions: Actions, watch: SpamDetector,
+) -> None:
+    guild_id, user_id, at = entry.guild.id, entry.user_id, entry.created_at.timestamp()
+    settings = store.settings(guild_id)
+    if not settings.mod_watch:
+        return
+    # Same sliding window as repeated messages, with audit log entries instead of channels.
+    if watch.observe(
+        guild_id=guild_id, user_id=user_id, channel_id=entry.id, message_id=entry.id,
+        fingerprint="mod-actions", now=at, threshold=settings.mod_action_limit,
+        window=settings.mod_window_seconds,
+    ):
+        hit = Hit(guild_id, user_id, "mod-actions", (), (), reason="mod-actions")
+        await respond_moderator(hit, actions=actions, store=store, now=at, settings=settings)

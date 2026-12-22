@@ -6,7 +6,10 @@ from dataclasses import dataclass
 
 LABELS = {"contain": "Contain", "audit": "Audit log"}
 MAX_CHARS = 4000
-OTHER_INCIDENTS = {"repeat-kicks": "Too many kicks"}  # by fingerprint; the rest are messages
+OTHER_INCIDENTS = {  # by fingerprint; the rest are messages
+    "repeat-kicks": "Too many kicks",
+    "mod-actions": "Too many moderator actions",
+}
 
 
 @dataclass(frozen=True)

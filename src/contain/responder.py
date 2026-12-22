@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import Protocol
 
 from discord.utils import escape_markdown, escape_mentions
@@ -101,8 +102,21 @@ def ban_dm(server: str | None, settings: GuildSettings) -> str:
     )
 
 
+@dataclass(frozen=True)
+class Power:
+    """What a member can do in the server, as far as Contain can change it."""
+
+    is_bot: bool = False
+    removable: tuple[int, ...] = ()  # role IDs
+    kept: tuple[str, ...] = ()  # names of powerful roles Contain cannot remove
+
+
 class Actions(Protocol):
     def server_name(self, guild_id: int) -> str | None: ...
+    def owner_id(self, guild_id: int) -> int | None: ...
+    async def power(self, guild_id: int, user_id: int) -> Power: ...
+    async def remove_roles(
+        self, guild_id: int, user_id: int, role_ids: tuple[int, ...]) -> None: ...
     async def timeout(self, guild_id: int, user_id: int, minutes: int) -> None: ...
     async def delete_message(self, channel_id: int, message_id: int) -> None: ...
     async def dm(self, user_id: int, text: str) -> None: ...
@@ -233,4 +247,119 @@ async def respond_repeat_kicks(
         await actions.alert(guild_id, text)
     except Exception:  # noqa: BLE001
         log.warning("could not post the moderator alert")
+    return label
+
+
+RECOVERY_STEPS = (
+    "1. Change your Discord password.\n"
+    "2. Log out of all devices (User Settings > Devices).\n"
+    "3. Turn on 2FA with an authenticator app."
+)
+
+
+def _and(parts: list[str]) -> str:
+    return " and ".join(filter(None, (", ".join(parts[:-1]), parts[-1])))
+
+
+def _what_happened(hit: Hit, settings: GuildSettings) -> str:
+    if hit.reason == "mod-actions":
+        return (f"made {settings.mod_action_limit} bans, kicks or deletions within "
+                f"{span(settings.mod_window_seconds)}")
+    if hit.reason == "scam-link":
+        return "posted a link to a known scam site"
+    return (f"posted the same message in {len(hit.channel_ids)} channels within "
+            f"{span(settings.spam_window_seconds)}")
+
+
+def moderator_dm(server: str | None, what: str, done: list[str], *, roles_removed: bool) -> str:
+    """`done` holds only the steps that worked."""
+    text = (
+        f"{_intro(server)}\n\n"
+        f"Your account just {what}. That can mean someone else is using it, so I "
+        f"{_and(done or ['told the server owner'])}. You have not been banned.\n\n"
+        f"If it wasn't you:\n{RECOVERY_STEPS}"
+    )
+    if roles_removed:
+        text += ("\n\nOnce the account is yours again, ask the server owner or an "
+                 "administrator to give your roles back.")
+    return text
+
+
+async def respond_moderator(
+    hit: Hit, *, actions: Actions, store: Store, now: float, settings: GuildSettings,
+) -> str | None:
+    """A moderator's account looks hacked: take its power away first, then tidy up and tell."""
+    guild_id, user_id = hit.guild_id, hit.user_id
+    owner_id, server = actions.owner_id(guild_id), actions.server_name(guild_id)
+    is_owner = user_id == owner_id
+    what, length = _what_happened(hit, settings), span(settings.timeout_minutes * 60)
+    failed: list[str] = []
+
+    async def step(name: str, coro) -> bool:
+        try:
+            await coro
+        except Exception:  # noqa: BLE001 - one failed step must not skip the rest
+            log.warning("step %s failed", name)
+            failed.append(name)
+            return False
+        return True
+
+    power, roles_removed, timed_out = Power(), False, False
+    if not is_owner:
+        try:
+            power = await actions.power(guild_id, user_id)
+        except Exception:  # noqa: BLE001 - the timeout and the alert can still work
+            log.warning("could not read a moderator's roles")
+            failed.append("roles")
+        if power.is_bot:
+            return None
+        if power.removable:
+            store.save_roles(guild_id, user_id, power.removable, now=now)
+            roles_removed = await step(
+                "roles", actions.remove_roles(guild_id, user_id, power.removable))
+        # Second, because Discord refuses to time out anyone who is still an administrator.
+        timed_out = await step(
+            "timeout", actions.timeout(guild_id, user_id, settings.timeout_minutes))
+    deleted = [await step("delete", actions.delete_message(channel_id, message_id))
+               for channel_id, message_id in hit.message_ids]
+    cleaned = bool(deleted) and all(deleted)
+
+    if not is_owner:
+        done = [text for ok, text in (
+            (cleaned, "deleted the messages"), (roles_removed, "removed the roles I could" if power.kept else "removed your roles"),
+            (timed_out, f"timed you out for {length}")) if ok]
+        await step("dm", actions.dm(
+            user_id, moderator_dm(server, what, done, roles_removed=roles_removed)))
+
+    done = [text for ok, text in (
+        (cleaned, "deleted the messages"), (roles_removed, "removed the roles I could" if power.kept else "removed their roles"),
+        (timed_out, f"timed them out for {length}")) if ok]
+    text = f"This account may be hacked: <@{user_id}> {what}."
+    if done:
+        text += f" I {_and(done)}."
+    if is_owner:
+        text += " They are the server owner, so I can't remove their roles or time them out."
+    if "roles" in failed:
+        text += " I could not remove their roles. Remove them by hand now."
+    if power.kept:
+        text += (" They still have these roles, which I can't remove: "
+                 f"{', '.join(map(_clean, power.kept))}.")
+    if failed:
+        text += " Failed steps: " + ", ".join(dict.fromkeys(failed)) + "."
+    if roles_removed:
+        text += " When the account is safe again, /restore gives the roles back."
+
+    label = "alert-only" if is_owner else "partial" if failed or power.kept else "mod-lock"
+    store.record_incident(hit, action=label, created_at=now)
+    try:
+        await actions.alert(guild_id, text)
+    except Exception:  # noqa: BLE001
+        log.warning("could not post the moderator alert")
+    # Always by DM too: whoever has the account may be able to read or delete the alert.
+    if owner_id is not None:
+        extra = f"\n\nIf it wasn't you:\n{RECOVERY_STEPS}" if is_owner else ""
+        try:
+            await actions.dm(owner_id, f"{_intro(server)}\n\n{text}{extra}")
+        except Exception:  # noqa: BLE001
+            log.warning("could not send the alert to the server owner")
     return label

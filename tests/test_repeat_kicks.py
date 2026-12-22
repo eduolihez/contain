@@ -9,6 +9,7 @@ import pytest
 
 from contain.auditwatch import handle_audit_entry
 from contain.bot import DiscordActions, handle_honeypot
+from contain.detector import SpamDetector
 from contain.settings import GuildSettings
 from contain.settings_commands import change_settings
 from contain.store import Store
@@ -33,7 +34,8 @@ def entry(action=Action.kick, *, eid=1, at=0.0, guild=9, target=1, actor=50):
 
 def happen(store, actions, *entries):
     for e in entries:
-        asyncio.run(handle_audit_entry(e, store=store, actions=actions, bot_id=1000))
+        asyncio.run(handle_audit_entry(e, store=store, actions=actions, bot_id=1000,
+                                       watch=SpamDetector()))
 
 
 def kicks(*times, **kw):

@@ -8,7 +8,8 @@ import pytest
 
 from contain.bot import DiscordActions, handle_message
 from contain.detector import Hit, SpamDetector
-from contain.responder import recovery_dm, respond, scam_dm, span
+from contain.messages import Message, reply, scam_dm, span
+from contain.responder import respond
 from contain.settings import GuildSettings
 from contain.settings_commands import (
     build_settings_group,
@@ -116,17 +117,24 @@ def test_dm_and_alert_say_the_configured_times():
     dm = next(c[2] for c in a.calls if c[0] == "dm")
     assert "24 hours" in dm and "60 minutes" not in dm
     assert "2 channels within 10 minutes" in a.calls[-1][2]
-    assert "24 hours" in scam_dm("S", 1440) and "24 hours" in recovery_dm("S", 1440)
+    assert "24 hours" in scam_dm("S", 1440).content
 
 
 # --- alerts ---
 
 class Channel:
     def __init__(self, cid, guild_id):
-        self.id, self.guild, self.sent = cid, NS(id=guild_id), []
+        self.id, self.guild, self.sent = cid, NS(id=guild_id, me="me"), []
+
+    def permissions_for(self, who):
+        return discord.Permissions.all()
 
     async def send(self, text, **_):
         self.sent.append(text)
+
+
+def said(text):
+    return Message(text, reply("details"))
 
 
 def alerts(store, env_channel, *channels):
@@ -139,21 +147,21 @@ def test_alerts_stay_in_their_own_server():
     store.save_settings(2, GuildSettings(mod_log_channel_id=200))
     actions = alerts(store, 100, mine, other)
     for guild in (1, 2, 3):
-        asyncio.run(actions.alert(guild, f"alert {guild}"))
+        asyncio.run(actions.alert(guild, said(f"alert {guild}")))
     assert mine.sent == ["alert 1"] and other.sent == ["alert 2"]
 
 
 def test_a_setting_that_points_at_another_servers_channel_is_ignored():
     store, mine = Store(":memory:"), Channel(100, 1)
     store.save_settings(2, GuildSettings(mod_log_channel_id=100))
-    asyncio.run(alerts(store, None, mine).alert(2, "leak"))
+    asyncio.run(alerts(store, None, mine).alert(2, said("leak")))
     assert mine.sent == []
 
 
 def test_a_deleted_alert_channel_falls_back_to_the_environment_one():
     store, mine = Store(":memory:"), Channel(100, 1)
     store.save_settings(1, GuildSettings(mod_log_channel_id=999))
-    asyncio.run(alerts(store, 100, mine).alert(1, "hello"))
+    asyncio.run(alerts(store, 100, mine).alert(1, said("hello")))
     assert mine.sent == ["hello"]
 
 

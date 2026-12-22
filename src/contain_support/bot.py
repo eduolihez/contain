@@ -26,6 +26,11 @@ NOT_A_TICKET = "This only works inside an open ticket thread."
 STAFF_ONLY = "Only the support team can do that."
 
 
+def reply(text: str) -> discord.Embed:
+    """An answer that only the person who asked sees."""
+    return discord.Embed(description=text, color=AMBER)
+
+
 def is_staff(member, staff_role_ids: tuple[int, ...]) -> bool:
     perms = getattr(member, "guild_permissions", None)
     if perms is not None and (perms.manage_threads or perms.administrator):
@@ -84,11 +89,12 @@ class TicketModal(discord.ui.Modal):
             text = refusal if thread is None else f"Your ticket is open: {thread.mention}"
         except Exception:  # noqa: BLE001 - the user must always get an answer
             text = "Something went wrong opening your ticket. Please try again in a minute."
-        await interaction.followup.send(text, ephemeral=True)
+        await interaction.followup.send(embed=reply(text), ephemeral=True)
 
     async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
         if not interaction.response.is_done():
-            await interaction.response.send_message("Something went wrong.", ephemeral=True)
+            await interaction.response.send_message(
+                embed=reply("Something went wrong."), ephemeral=True)
 
 
 class CategorySelect(discord.ui.Select):
@@ -122,14 +128,14 @@ class TicketControls(discord.ui.View):
                        custom_id="support:claim")
     async def claim(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         if not is_staff(interaction.user, self.rt.config.staff_role_ids):
-            await interaction.response.send_message(STAFF_ONLY, ephemeral=True)
+            await interaction.response.send_message(embed=reply(STAFF_ONLY), ephemeral=True)
             return
         ok = await claim_ticket(store=self.rt.store, thread=interaction.channel,
                                 staff=interaction.user, opening_message=interaction.message)
         if not ok:
-            await interaction.response.send_message(NOT_A_TICKET, ephemeral=True)
+            await interaction.response.send_message(embed=reply(NOT_A_TICKET), ephemeral=True)
             return
-        await interaction.response.send_message("You took this ticket.", ephemeral=True)
+        await interaction.response.send_message(embed=reply("You took this ticket."), ephemeral=True)
 
     @discord.ui.button(label="Close", style=discord.ButtonStyle.danger,
                        custom_id="support:close")
@@ -142,10 +148,10 @@ async def _close(
 ) -> None:
     ticket = rt.store.by_thread(interaction.channel.id)
     if ticket is None or ticket["status"] != "open":
-        await interaction.response.send_message(NOT_A_TICKET, ephemeral=True)
+        await interaction.response.send_message(embed=reply(NOT_A_TICKET), ephemeral=True)
         return
     if not can_close(interaction.user, ticket, rt.config.staff_role_ids):
-        await interaction.response.send_message(STAFF_ONLY, ephemeral=True)
+        await interaction.response.send_message(embed=reply(STAFF_ONLY), ephemeral=True)
         return
     await interaction.response.defer(ephemeral=True)
     outcome = await close_ticket(
@@ -159,7 +165,7 @@ async def _close(
         "Ticket closed. I couldn't save a full copy to the ticket log, "
         "so the thread was archived instead of deleted.")
     with contextlib.suppress(discord.HTTPException):
-        await interaction.followup.send(text, ephemeral=True)
+        await interaction.followup.send(embed=reply(text), ephemeral=True)
 
 
 def build_client(config: SupportConfig, *, db_path: str = "data/support.db") -> discord.Client:
@@ -191,10 +197,10 @@ def build_client(config: SupportConfig, *, db_path: str = "data/support.db") -> 
                               f"number and dates for {config.retention_days} days.")
         if not isinstance(interaction.channel, discord.TextChannel):
             await interaction.response.send_message(
-                "Post the panel in a normal text channel.", ephemeral=True)
+                embed=reply("Post the panel in a normal text channel."), ephemeral=True)
             return
         await interaction.channel.send(embed=embed, view=PanelView(rt))
-        await interaction.response.send_message("Panel posted.", ephemeral=True)
+        await interaction.response.send_message(embed=reply("Panel posted."), ephemeral=True)
 
     @ticket.command(name="close", description="Close this ticket.")
     @app_commands.describe(reason="Optional note shown in the thread")
@@ -204,32 +210,34 @@ def build_client(config: SupportConfig, *, db_path: str = "data/support.db") -> 
     @ticket.command(name="claim", description="Take this ticket (staff).")
     async def claim(interaction: discord.Interaction) -> None:
         if not is_staff(interaction.user, config.staff_role_ids):
-            await interaction.response.send_message(STAFF_ONLY, ephemeral=True)
+            await interaction.response.send_message(embed=reply(STAFF_ONLY), ephemeral=True)
             return
         ok = await claim_ticket(store=rt.store, thread=interaction.channel,
                                 staff=interaction.user)
         await interaction.response.send_message(
-            "You took this ticket." if ok else NOT_A_TICKET, ephemeral=True)
+            embed=reply("You took this ticket." if ok else NOT_A_TICKET), ephemeral=True)
 
     @ticket.command(name="add", description="Add someone to this ticket (staff).")
     @app_commands.describe(member="Who to add")
     async def add(interaction: discord.Interaction, member: discord.Member) -> None:
         if not is_staff(interaction.user, config.staff_role_ids):
-            await interaction.response.send_message(STAFF_ONLY, ephemeral=True)
+            await interaction.response.send_message(embed=reply(STAFF_ONLY), ephemeral=True)
             return
         ok = await add_member(store=rt.store, thread=interaction.channel, user=member)
         await interaction.response.send_message(
-            f"Added {member.mention} to this ticket." if ok else NOT_A_TICKET, ephemeral=True)
+            embed=reply(f"Added {member.mention} to this ticket." if ok else NOT_A_TICKET),
+            ephemeral=True)
 
     @ticket.command(name="remove", description="Remove someone from this ticket (staff).")
     @app_commands.describe(member="Who to remove")
     async def remove(interaction: discord.Interaction, member: discord.Member) -> None:
         if not is_staff(interaction.user, config.staff_role_ids):
-            await interaction.response.send_message(STAFF_ONLY, ephemeral=True)
+            await interaction.response.send_message(embed=reply(STAFF_ONLY), ephemeral=True)
             return
         ok = await remove_member(store=rt.store, thread=interaction.channel, user=member)
         await interaction.response.send_message(
-            f"Removed {member.mention} from this ticket." if ok else NOT_A_TICKET, ephemeral=True)
+            embed=reply(f"Removed {member.mention} from this ticket." if ok else NOT_A_TICKET),
+            ephemeral=True)
 
     tree.add_command(ticket)
 

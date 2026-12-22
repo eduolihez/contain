@@ -15,6 +15,7 @@ from contain.auditwatch import handle_audit_entry
 from contain.config import Config
 from contain.detector import Hit, SpamDetector
 from contain.fingerprint import fingerprint
+from contain.messages import HONEYPOT_NOTICE, INVITE_DAYS, Message, reply
 from contain.responder import (
     Actions,
     Power,
@@ -81,13 +82,16 @@ async def handle_honeypot(
     return True
 
 
-HONEYPOT_NOTICE = (
-    "# DO NOT WRITE IN THIS CHANNEL\n"
-    "This is a **honeypot**: a trap for hacked accounts and spam bots. Anyone who sends a "
-    "message here is **kicked from the server automatically**.\n\n"
-    "Real members never need this channel. Please mute it and move on. "
-    "If you are kicked by mistake, you can rejoin with a new invite."
-)
+async def post(channel, message: Message) -> None:
+    """Send to a server channel, as plain text where Contain can't post embeds."""
+    quiet = discord.AllowedMentions.none()
+    if channel.permissions_for(channel.guild.me).embed_links:
+        try:
+            await channel.send(message.content, embed=message.embed, allowed_mentions=quiet)
+            return
+        except discord.Forbidden:
+            log.warning("embed refused, sending text instead")
+    await channel.send(message.plain(), allowed_mentions=quiet)
 
 
 def audit_events(entries, *, user_id: int) -> list[Event]:
@@ -122,7 +126,7 @@ async def create_honeypot(guild, store: Store, *, name: str):
     }
     channel = await guild.create_text_channel(
         name, overwrites=overwrites, position=0, reason="Contain: honeypot channel")
-    await channel.send(HONEYPOT_NOTICE)
+    await post(channel, HONEYPOT_NOTICE)
     store.set_honeypot(guild.id, channel.id)
     return channel
 
@@ -238,17 +242,30 @@ class DiscordActions:
             raise LookupError("channel not found")
         await channel.get_partial_message(message_id).delete()
 
-    async def dm(self, user_id: int, text: str) -> None:
+    async def dm(self, user_id: int, message: Message) -> None:
         user = self.client.get_user(user_id) or await self.client.fetch_user(user_id)
-        await user.send(text)
+        await user.send(message.content, embed=message.embed)
 
-    async def alert(self, guild_id: int, text: str) -> None:
+    async def invite(self, guild_id: int, *, avoid_channel_id: int) -> str | None:
+        """A one-use invite to a channel everyone can see. None if Contain can't make one."""
+        guild = self.client.get_guild(guild_id)
+        for channel in guild.text_channels if guild else ():
+            if (channel.id != avoid_channel_id
+                    and channel.permissions_for(guild.default_role).view_channel
+                    and channel.permissions_for(guild.me).create_instant_invite):
+                invite = await channel.create_invite(
+                    max_uses=1, max_age=INVITE_DAYS * 86400, unique=True,
+                    reason="Contain: for a member kicked by the honeypot")
+                return invite.url
+        return None
+
+    async def alert(self, guild_id: int, message: Message) -> None:
         """Post in the server's own alert channel; never in a channel of another server."""
         own = self.store.settings(guild_id).mod_log_channel_id if self.store else None
         for channel_id in (own, self.mod_log_channel_id):
             channel = channel_id and self.client.get_channel(channel_id)
             if channel and channel.guild.id == guild_id:
-                await channel.send(text, allowed_mentions=discord.AllowedMentions.none())
+                await post(channel, message)
                 return
         log.warning("no alert channel for this server")
 
@@ -316,11 +333,12 @@ def build_client(config: Config) -> discord.Client:
             channel = await create_honeypot(interaction.guild, store, name=name)
         except discord.Forbidden:
             await interaction.followup.send(
-                "I cannot create the channel. Give me Manage Channels first.", ephemeral=True)
+                embed=reply("I cannot create the channel. Give me Manage Channels first."),
+                ephemeral=True)
             return
         await interaction.followup.send(
-            f"Honeypot is on in {channel.mention}. Make sure my role is above the members "
-            "I should be able to kick.", ephemeral=True)
+            embed=reply(f"Honeypot is on in {channel.mention}. Make sure my role is above the "
+                        "members I should be able to kick."), ephemeral=True)
         await notify_owner(actions, interaction.guild.id, interaction.user.id,
                            "turned the honeypot on")
 
@@ -331,10 +349,11 @@ def build_client(config: Config) -> discord.Client:
             removed = await remove_honeypot(interaction.guild, store)
         except discord.Forbidden:
             await interaction.followup.send(
-                "I cannot delete the channel. Give me Manage Channels first.", ephemeral=True)
+                embed=reply("I cannot delete the channel. Give me Manage Channels first."),
+                ephemeral=True)
             return
         text = "Honeypot is off and its channel is gone." if removed else "No honeypot was set."
-        await interaction.followup.send(text, ephemeral=True)
+        await interaction.followup.send(embed=reply(text), ephemeral=True)
         if removed:
             await notify_owner(actions, interaction.guild.id, interaction.user.id,
                                "turned the honeypot off")
@@ -347,7 +366,7 @@ def build_client(config: Config) -> discord.Client:
         await interaction.response.defer(ephemeral=True)
         text = await restore(store, interaction.guild, interaction.user, member.id,
                              actions=actions, watch=mod_watch)
-        await interaction.followup.send(text, ephemeral=True)
+        await interaction.followup.send(embed=reply(text), ephemeral=True)
 
     tree.add_command(honeypot)
     tree.add_command(build_settings_group(store, config.retention_days, actions))

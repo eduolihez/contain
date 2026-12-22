@@ -119,7 +119,7 @@ def test_the_alert_names_the_roles_it_could_not_remove():
     a = FakeActions(power=Power(removable=(11,), kept=("Admin",)), fail={"timeout"})
     happen(store, a, *three())
     alert = next(c[2] for c in a.calls if c[0] == "alert")
-    assert "Admin" in alert and "still" in alert and "timeout" in alert
+    assert "Admin" in alert and "still" in alert and "Time them out" in alert
     assert store.list_incidents(GUILD)[0]["action"] == "partial"
 
 
@@ -429,8 +429,8 @@ def test_while_watching_only_the_owner_can_loosen_detection(change):
 
 
 def slash(store, actor, sent):
-    async def send_message(text, *, ephemeral):
-        sent.append(text)
+    async def send_message(*, embed, ephemeral):
+        sent.append(embed.description)
 
     guild = NS(id=GUILD, owner_id=OWNER, me=ME)
     return NS(guild=guild, user=actor, response=NS(send_message=send_message))

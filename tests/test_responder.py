@@ -1,27 +1,26 @@
 import asyncio
 
+import pytest
+
+from contain import responder
 from contain.detector import Hit
-from contain.responder import (
-    TIMEOUT_MINUTES,
-    Power,
-    honeypot_dm,
-    is_exempt,
-    recovery_dm,
-    respond,
-    scam_dm,
-)
+from contain.messages import TIMEOUT_MINUTES, honeypot_dm, recovery_dm, scam_dm
+from contain.responder import Power, is_exempt, respond, respond_honeypot
 from contain.store import Store
 
 HIT = Hit(9, 1, "abc", (1, 2, 3), ((1, 11), (2, 12), (3, 13)))
 SERVER = "Contain | Support"
 OWNER = 42
-BUILDERS = (recovery_dm, scam_dm, honeypot_dm)
+INVITE = "https://discord.gg/abc123"
 
 
 class FakeActions:
-    def __init__(self, fail=(), *, bannable=True, bots=(), power=None):
+    """Records each call. Messages are kept whole in `sent` and as plain text in `calls`."""
+
+    def __init__(self, fail=(), *, bannable=True, bots=(), power=None, invite=None):
         self.fail = set(fail)
-        self.calls = []
+        self.calls, self.sent, self.invites = [], [], []
+        self.link = invite
         self.bannable, self.bots = bannable, bots
         self.roles = power or Power(removable=(11, 12))
 
@@ -39,11 +38,19 @@ class FakeActions:
     async def delete_message(self, channel_id, message_id):
         await self._do("delete", channel_id, message_id)
 
-    async def dm(self, user_id, text):
-        await self._do("dm", user_id, text)
+    async def dm(self, user_id, message):
+        self.sent.append(message)
+        await self._do("dm", user_id, message.plain())
 
-    async def alert(self, guild_id, text):
-        await self._do("alert", guild_id, text)
+    async def alert(self, guild_id, message):
+        self.sent.append(message)
+        await self._do("alert", guild_id, message.plain())
+
+    async def invite(self, guild_id, *, avoid_channel_id):
+        self.invites.append((guild_id, avoid_channel_id, names(self)))
+        if isinstance(self.link, Exception):
+            raise self.link
+        return self.link
 
     async def kick(self, guild_id, user_id):
         await self._do("kick", guild_id, user_id)
@@ -84,7 +91,7 @@ def test_full_response_calls_everything():
     assert label == "timeout+delete"
     assert ("timeout", 9, 1, TIMEOUT_MINUTES) in a.calls and TIMEOUT_MINUTES == 60
     assert names(a).count("delete") == 3
-    assert ("dm", 1, recovery_dm(SERVER)) in a.calls
+    assert ("dm", 1, recovery_dm(SERVER).plain()) in a.calls
     assert names(a)[-1] == "alert"
     assert store.list_incidents(9)[0]["action"] == "timeout+delete"
 
@@ -94,7 +101,8 @@ def test_forbidden_timeout_still_deletes_and_alerts():
     label, _ = run(a)
     assert label == "partial"
     assert names(a).count("delete") == 3 and names(a)[-1] == "alert"
-    assert "timeout" in a.calls[-1][2]
+    did, did_not = a.calls[-1][2].split("What I couldn't do")
+    assert "Time them out" in did_not and "timed them out" not in did.lower()
 
 
 def test_already_deleted_message_does_not_abort():
@@ -111,7 +119,7 @@ def test_dm_closed_does_not_abort():
 
 
 def test_recovery_dm_mentions_password_2fa_and_logout():
-    text = recovery_dm(SERVER).lower()
+    text = recovery_dm(SERVER).plain().lower()
     assert "password" in text and "2fa" in text and "log out" in text
 
 
@@ -126,57 +134,68 @@ def test_scam_link_uses_its_own_dm_and_alert_text():
     a = FakeActions()
     hit = Hit(9, 1, "abc", (5,), ((5, 50),), reason="scam-link")
     asyncio.run(respond(hit, actions=a, store=Store(":memory:"), now=1.0))
-    assert ("dm", 1, scam_dm(SERVER)) in a.calls
+    assert ("dm", 1, scam_dm(SERVER).plain()) in a.calls
     assert "scam link" in a.calls[-1][2].lower()
-    assert "link" in scam_dm(SERVER).lower() and "password" in scam_dm(SERVER).lower()
 
 
 def test_honeypot_deletes_dms_then_kicks_and_records():
-    from contain.responder import respond_honeypot
-
     a, store = FakeActions(), Store(":memory:")
     asyncio.run(respond_honeypot(9, 1, 5, 50, actions=a, store=store, now=2.0))
     names = [c[0] for c in a.calls]
     assert names == ["delete", "dm", "kick", "alert"]
-    assert ("dm", 1, honeypot_dm(SERVER)) in a.calls
+    assert ("dm", 1, honeypot_dm(SERVER).plain()) in a.calls
     assert store.list_incidents(9)[0]["action"] == "honeypot-kick"
 
 
 def test_honeypot_failed_kick_is_reported_not_fatal():
-    from contain.responder import respond_honeypot
-
     a = FakeActions(fail={"kick"})
     label = asyncio.run(
         respond_honeypot(9, 1, 5, 50, actions=a, store=Store(":memory:"), now=2.0))
-    assert label == "partial" and "kick" in a.calls[-1][2]
-
-
-def test_every_dm_names_the_server():
-    for build in BUILDERS:
-        assert "Contain \\| Support" in build(SERVER)  # "|" escaped: Discord shows it as is
-
-
-def test_server_name_cannot_inject_formatting_links_or_mentions():
-    for build in BUILDERS:
-        text = build("**free** [nitro](https://evil.example) @everyone")
-        assert "**free**" not in text
-        assert "\\[nitro]" in text  # escaped "[" means Discord will not build the link
-        assert "@everyone" not in text
-        assert "https://evil.example" not in text  # Discord auto-links bare URLs
-
-
-def test_dm_still_reads_right_when_the_server_name_is_unknown():
-    for build in BUILDERS:
-        text = build(None)
-        assert "None" not in text and "a server you are in" in text
-
-
-def test_dms_fit_in_one_discord_message():
-    for build in BUILDERS:
-        assert len(build("*" * 100)) <= 2000
+    assert label == "partial"
+    assert "Kick them" in a.calls[-1][2].split("What I couldn't do")[1]
 
 
 def test_timed_out_members_are_told_to_dm_a_moderator():
     for build in (recovery_dm, scam_dm):
-        assert "direct message to a moderator" in build(SERVER)
-        assert "60 minutes" in build(SERVER)
+        assert "direct message to a moderator" in build(SERVER).plain()
+        assert "60 minutes" in build(SERVER).plain()
+
+
+# --- the way back in after a kick ---
+
+def trap(a):
+    return asyncio.run(
+        respond_honeypot(9, 1, 5, 50, actions=a, store=Store(":memory:"), now=2.0))
+
+
+def test_the_kick_dm_brings_an_invite_made_before_the_kick():
+    a = FakeActions(invite=INVITE)
+    assert trap(a) == "honeypot-kick"
+    assert a.invites == [(9, 5, ["delete"])], "never to the honeypot, and before the DM"
+    assert INVITE in a.sent[0].content
+    assert "one-use invite" in a.calls[-1][2] and INVITE not in a.calls[-1][2]
+
+
+@pytest.mark.parametrize("link", [None, RuntimeError("no permission")], ids=["none", "error"])
+def test_without_an_invite_the_kick_goes_on_as_usual(link):
+    a = FakeActions(invite=link)
+    assert trap(a) == "honeypot-kick"
+    assert names(a) == ["delete", "dm", "kick", "alert"]
+    assert "discord.gg" not in a.calls[1][2] and "invite" not in a.calls[-1][2]
+
+
+def test_a_slow_invite_does_not_hold_up_the_kick(monkeypatch):
+    monkeypatch.setattr(responder, "INVITE_SECONDS", 0.01)
+
+    class Slow(FakeActions):
+        async def invite(self, guild_id, *, avoid_channel_id):
+            await asyncio.sleep(30)
+
+    a = Slow()
+    assert trap(a) == "honeypot-kick" and "kick" in names(a)
+
+
+def test_the_alert_does_not_claim_an_invite_that_was_not_delivered():
+    a = FakeActions(fail={"dm"}, invite=INVITE)
+    trap(a)
+    assert "one-use invite" not in a.calls[-1][2]

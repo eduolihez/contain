@@ -2,105 +2,36 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
-from discord.utils import escape_markdown, escape_mentions
-
 from contain.detector import Hit
+from contain.messages import (
+    AMBER,
+    RED,
+    Message,
+    alert,
+    ban_dm,
+    clean,
+    honeypot_dm,
+    kick_limit,
+    moderator_dm,
+    owner_alert_dm,
+    owner_notice_dm,
+    recovery_dm,
+    scam_dm,
+    span,
+)
 from contain.settings import DEFAULTS, GuildSettings
 from contain.store import Store
 
 log = logging.getLogger(__name__)
 
-TIMEOUT_MINUTES = DEFAULTS.timeout_minutes
-
-
-def span(seconds: int) -> str:
-    """A length of time as people say it: "60 minutes", "2 hours 30 minutes", "28 days"."""
-    units = [("day", 86400), ("hour", 3600), ("minute", 60), ("second", 1)]
-    while len(units) > 1 and seconds < 2 * units[0][1]:
-        units.pop(0)  # "60 minutes" rather than "1 hour"
-    parts = []
-    for name, size in units:
-        count, seconds = divmod(seconds, size)
-        if count:
-            parts.append(f"{count} {name}{'' if count == 1 else 's'}")
-    return " ".join(parts)
-
-
-def _intro(server: str | None) -> str:
-    where = f"in **{_clean(server)}**" if server else "in a server you are in"
-    return f"Hi, this is Contain, the security bot {where}."
-
-
-def _clean(server: str) -> str:
-    """Server names are chosen by their owners: no formatting, links or pings in our DMs."""
-    plain = server.replace("://", ":\u200b//")  # a zero-width space stops auto-linking
-    return escape_mentions(escape_markdown(plain))
-
-
-def _ask_a_moderator(server: str | None) -> str:
-    who = f"**{_clean(server)}**" if server else "that server"
-    return (
-        "The timeout ends on its own. If you need it lifted sooner, send a direct message "
-        f"to a moderator of {who}."
-    )
-
-
-def recovery_dm(server: str | None, minutes: int = TIMEOUT_MINUTES) -> str:
-    return (
-        f"{_intro(server)}\n\n"
-        "Your account just posted the same message in several channels there. That usually "
-        "means someone else is using it, so I removed the messages and timed you out for "
-        f"{span(minutes * 60)}. You have not been banned.\n\n"
-        "If you didn't post them:\n"
-        "1. Change your Discord password.\n"
-        "2. Log out of all devices (User Settings > Devices).\n"
-        "3. Turn on 2FA with an authenticator app.\n\n"
-        f"{_ask_a_moderator(server)}"
-    )
-
-
-def scam_dm(server: str | None, minutes: int = TIMEOUT_MINUTES) -> str:
-    return (
-        f"{_intro(server)}\n\n"
-        "Your account posted a link to a known scam site there, so I removed the message and "
-        f"timed you out for {span(minutes * 60)}. You have not been banned.\n\n"
-        "If you opened that link or didn't post it yourself, change your Discord password, "
-        "log out of all devices (User Settings > Devices) and turn on 2FA with an "
-        "authenticator app.\n\n"
-        f"{_ask_a_moderator(server)}"
-    )
-
-
-def honeypot_dm(server: str | None) -> str:
-    return (
-        f"{_intro(server)}\n\n"
-        "Your account wrote in the honeypot channel, a trap that members are told not to use. "
-        "Most accounts that post there are hacked or automated, so I'm removing you from the "
-        "server. This is not a ban.\n\n"
-        "If it was a mistake, you can rejoin with a new invite. If you didn't write anything, "
-        "change your Discord password, log out of all devices (User Settings > Devices) and "
-        "turn on 2FA with an authenticator app."
-    )
-
-
-def _kick_limit(settings: GuildSettings) -> str:
-    return f"{settings.kick_limit} kicks within {span(settings.kick_window_minutes * 60)}"
-
-
-def ban_dm(server: str | None, settings: GuildSettings) -> str:
-    return (
-        f"{_intro(server)}\n\n"
-        f"Your account reached the limit of {_kick_limit(settings)}, so it is now banned from "
-        "the server.\n\n"
-        "If someone else was using it, change your Discord password, log out of all devices "
-        "(User Settings > Devices) and turn on 2FA with an authenticator app. Only the "
-        "server's moderators can lift the ban."
-    )
+# A slow invite must not leave a hacked account in the server.
+INVITE_SECONDS = 5
 
 
 @dataclass(frozen=True)
@@ -121,8 +52,9 @@ class Actions(Protocol):
         self, guild_id: int, user_id: int, role_ids: tuple[int, ...]) -> None: ...
     async def timeout(self, guild_id: int, user_id: int, minutes: int) -> None: ...
     async def delete_message(self, channel_id: int, message_id: int) -> None: ...
-    async def dm(self, user_id: int, text: str) -> None: ...
-    async def alert(self, guild_id: int, text: str) -> None: ...
+    async def dm(self, user_id: int, message: Message) -> None: ...
+    async def alert(self, guild_id: int, message: Message) -> None: ...
+    async def invite(self, guild_id: int, *, avoid_channel_id: int) -> str | None: ...
     async def kick(self, guild_id: int, user_id: int) -> None: ...
     async def ban(self, guild_id: int, user_id: int, reason: str) -> None: ...
     async def can_ban(self, guild_id: int, user_id: int) -> bool: ...
@@ -150,25 +82,23 @@ async def respond(
         hit.guild_id, hit.user_id, settings.timeout_minutes))
     for channel_id, message_id in hit.message_ids:
         await step("delete", actions.delete_message(channel_id, message_id))
-    build_dm = scam_dm if hit.reason == "scam-link" else recovery_dm
-    text = build_dm(actions.server_name(hit.guild_id), settings.timeout_minutes)
-    await step("dm", actions.dm(hit.user_id, text))
+    scam = hit.reason == "scam-link"
+    build_dm = scam_dm if scam else recovery_dm
+    await step("dm", actions.dm(
+        hit.user_id, build_dm(actions.server_name(hit.guild_id), settings.timeout_minutes)))
 
     label = "partial" if failed else "timeout+delete"
     store.record_incident(hit, action=label, created_at=now)
 
-    if hit.reason == "scam-link":
-        text = f"Scam link removed: <@{hit.user_id}> posted a known scam link. Action: {label}."
-    else:
-        text = (
-            f"Compromised account suspected: <@{hit.user_id}> posted the same message in "
-            f"{len(hit.channel_ids)} channels within "
-            f"{span(settings.spam_window_seconds)}. Action: {label}."
-        )
-    if failed:
-        text += " Failed steps: " + ", ".join(dict.fromkeys(failed)) + "."
+    done = [text for name, text in (
+        ("delete", "deleted the message" if scam else "deleted the messages"),
+        ("timeout", f"timed them out for {span(settings.timeout_minutes * 60)}"),
+        ("dm", "sent them a DM"),
+    ) if name not in failed]
     try:
-        await actions.alert(hit.guild_id, text)
+        await actions.alert(hit.guild_id, alert(
+            "Scam link" if scam else "This account may be hacked",
+            hit.user_id, _what_happened(hit, settings), done=done, failed=failed))
     except Exception:  # noqa: BLE001
         log.warning("could not post the moderator alert")
     return label
@@ -197,12 +127,14 @@ async def respond_honeypot(
 
     await step("delete", actions.delete_message(channel_id, message_id))
     server = actions.server_name(guild_id)
-    text = ban_dm(server, settings) if ban else honeypot_dm(server)
-    await step("dm", actions.dm(user_id, text))  # before the kick: no shared server after
+    invite = None if ban else await _way_back(actions, guild_id, channel_id)
+    message = ban_dm(server, settings) if ban else honeypot_dm(server, invite)
+    await step("dm", actions.dm(user_id, message))  # before the kick: no shared server after
     if ban:
         await step("ban", actions.ban(
-            guild_id, user_id, f"Contain: honeypot, {_kick_limit(settings)}"))
-    if ban and "ban" not in failed:
+            guild_id, user_id, f"Contain: honeypot, {kick_limit(settings)}"))
+    banned = ban and "ban" not in failed
+    if banned:
         store.forget_kicks(guild_id, user_id)
     else:
         await step("kick", actions.kick(guild_id, user_id))
@@ -210,16 +142,29 @@ async def respond_honeypot(
     hit = Hit(guild_id, user_id, "honeypot", (channel_id,), ((channel_id, message_id),),
               reason="honeypot")
     store.record_incident(hit, action=label, created_at=now)
-    text = f"Honeypot triggered: <@{user_id}> wrote in the trap channel. Action: {label}."
-    if ban:
-        text += f" They reached the limit of {_kick_limit(settings)}."
-    if failed:
-        text += " Failed steps: " + ", ".join(dict.fromkeys(failed)) + "."
+    done = [text for name, text in (
+        ("delete", "deleted the message"),
+        ("dm", "sent them a DM with a one-use invite" if invite else "sent them a DM"),
+        ("ban", "banned them") if banned else ("kick", "kicked them"),
+    ) if name not in failed]
+    notes = [f"They reached the limit of {kick_limit(settings)}."] if ban else []
     try:
-        await actions.alert(guild_id, text)
+        await actions.alert(guild_id, alert(
+            "Honeypot triggered", user_id, "wrote in the trap channel",
+            done=done, failed=failed, notes=notes, color=RED if ban else AMBER))
     except Exception:  # noqa: BLE001
         log.warning("could not post the moderator alert")
     return label
+
+
+async def _way_back(actions: Actions, guild_id: int, honeypot_id: int) -> str | None:
+    """An invite for whoever wrote in the honeypot by mistake. The kick doesn't depend on it."""
+    try:
+        return await asyncio.wait_for(
+            actions.invite(guild_id, avoid_channel_id=honeypot_id), INVITE_SECONDS)
+    except Exception:  # noqa: BLE001
+        log.warning("could not create an invite for a kicked member")
+        return None
 
 
 async def respond_repeat_kicks(
@@ -227,40 +172,34 @@ async def respond_repeat_kicks(
     settings: GuildSettings,
 ) -> str:
     """The account was kicked too many times. It is already out, so ban first, then explain."""
-    limit = _kick_limit(settings)
-    text = f"<@{user_id}> reached the limit of {limit}."
+    limit = kick_limit(settings)
+    done, failed, notes = [], [], []
     try:
         await actions.ban(guild_id, user_id, f"Contain: {limit}")
     except Exception:  # noqa: BLE001 - moderators need to know that nobody was banned
         log.warning("could not ban after repeated kicks")
         label = "partial"
-        text += " I could not ban them: check that I have the Ban Members permission."
+        failed.append("ban")
+        notes.append("Check that I have the Ban Members permission.")
     else:
         label = "repeat-kick-ban"
-        text += f" Action: {label}."
+        done.append("banned them")
         store.forget_kicks(guild_id, user_id)
         try:
             await actions.dm(user_id, ban_dm(actions.server_name(guild_id), settings))
         except Exception:  # noqa: BLE001 - normal once they share no server with Contain
-            text += " My DM explaining why did not reach them."
+            failed.append("dm")
+        else:
+            done.append("sent them a DM")
     hit = Hit(guild_id, user_id, "repeat-kicks", (), (), reason="repeat-kicks")
     store.record_incident(hit, action=label, created_at=now)
     try:
-        await actions.alert(guild_id, text)
+        await actions.alert(guild_id, alert(
+            "Kicked too many times", user_id, f"reached the limit of {limit}",
+            done=done, failed=failed, notes=notes))
     except Exception:  # noqa: BLE001
         log.warning("could not post the moderator alert")
     return label
-
-
-RECOVERY_STEPS = (
-    "1. Change your Discord password.\n"
-    "2. Log out of all devices (User Settings > Devices).\n"
-    "3. Turn on 2FA with an authenticator app."
-)
-
-
-def _and(parts: list[str]) -> str:
-    return " and ".join(filter(None, (", ".join(parts[:-1]), parts[-1])))
 
 
 def _what_happened(hit: Hit, settings: GuildSettings) -> str:
@@ -273,41 +212,24 @@ def _what_happened(hit: Hit, settings: GuildSettings) -> str:
             f"{span(settings.spam_window_seconds)}")
 
 
-def moderator_dm(server: str | None, what: str, done: list[str], *, roles_removed: bool) -> str:
-    """`done` holds only the steps that worked."""
-    text = (
-        f"{_intro(server)}\n\n"
-        f"Your account just {what}. That can mean someone else is using it, so I "
-        f"{_and(done or ['told the server owner'])}. You have not been banned.\n\n"
-        f"If it wasn't you:\n{RECOVERY_STEPS}"
-    )
-    if roles_removed:
-        text += ("\n\nOnce the account is yours again, ask the server owner or an "
-                 "administrator to give your roles back.")
-    return text
-
-
 async def notify_owner(actions: Actions, guild_id: int, actor_id: int, what: str) -> None:
     """A hacked administrator could undo the protection quietly, so the owner hears about it."""
     owner_id = actions.owner_id(guild_id)
     if owner_id is None or owner_id == actor_id:
         return
-    text = (f"{_intro(actions.server_name(guild_id))}\n\n<@{actor_id}> {what}. "
-            "If you didn't expect that, check their account.")
     try:
-        await actions.dm(owner_id, text)
+        await actions.dm(owner_id, owner_notice_dm(actions.server_name(guild_id), actor_id, what))
     except Exception:  # noqa: BLE001 - the change is already made
         log.warning("could not tell the server owner about a change")
 
 
 # How long more messages from an account that was just locked are only deleted.
 QUIET_SECONDS = 60
-MESSAGE_LIMIT = 2000
 NAMED_ROLES = 5
 
 
 def _role_names(names: tuple[str, ...]) -> str:
-    shown = [_clean(n) for n in names[:NAMED_ROLES]]
+    shown = [clean(n) for n in names[:NAMED_ROLES]]
     if len(names) > NAMED_ROLES:
         shown.append(f"and {len(names) - NAMED_ROLES} more")
     return ", ".join(shown)
@@ -386,23 +308,21 @@ async def _lock_moderator(
     done = [text for ok, text in (
         (cleaned, "deleted the messages"), (roles_removed, "removed the roles I could" if power.kept else "removed their roles"),
         (timed_out, f"timed them out for {length}")) if ok]
-    text = f"This account may be hacked: <@{user_id}> {what}."
-    if done:
-        text += f" I {_and(done)}."
+    notes = []
     if is_owner:
-        text += " They are the server owner, so I can't remove their roles or time them out."
+        notes.append("They are the server owner, so I can't remove their roles or time them out.")
     if "roles" in failed:
-        text += " I could not remove their roles. Remove them by hand now."
+        notes.append("I could not remove their roles. Remove them by hand now.")
     if power.kept:
-        text += (" They still have these roles, which I can't remove: "
-                 f"{_role_names(power.kept)}.")
+        notes.append("They still have these roles, which I can't remove: "
+                     f"{_role_names(power.kept)}.")
     if power.everyone:
-        text += (f" @\u200beveryone also has {', '.join(power.everyone)}, which I can't remove. "
-                 "Take that away in Server Settings > Roles.")
-    if failed:
-        text += " Failed steps: " + ", ".join(dict.fromkeys(failed)) + "."
+        notes.append(f"@\u200beveryone also has {', '.join(power.everyone)}, which I can't "
+                     "remove. Take that away in Server Settings > Roles.")
     if roles_removed:
-        text += " When the account is safe again, /restore gives the roles back."
+        notes.append("When the account is safe again, /restore gives the roles back.")
+    message = alert("This moderator account may be hacked", user_id, what,
+                    done=done, failed=failed, notes=notes)
 
     label = "alert-only" if is_owner else "partial" if failed or power.kept else "mod-lock"
     store.locked_at[(guild_id, user_id)] = now
@@ -413,14 +333,13 @@ async def _lock_moderator(
     except Exception:  # noqa: BLE001 - the alert matters more than the record
         log.warning("could not record the incident")
     try:
-        await actions.alert(guild_id, text[:MESSAGE_LIMIT])
+        await actions.alert(guild_id, message)
     except Exception:  # noqa: BLE001
         log.warning("could not post the moderator alert")
     # Always by DM too: whoever has the account may be able to read or delete the alert.
     if owner_id is not None:
-        extra = f"\n\nIf it wasn't you:\n{RECOVERY_STEPS}" if is_owner else ""
         try:
-            await actions.dm(owner_id, f"{_intro(server)}\n\n{text}{extra}"[:MESSAGE_LIMIT])
+            await actions.dm(owner_id, owner_alert_dm(server, message, is_owner=is_owner))
         except Exception:  # noqa: BLE001
             log.warning("could not send the alert to the server owner")
     return label

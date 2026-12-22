@@ -122,6 +122,10 @@ class DiscordActions:
         self.client = client
         self.mod_log_channel_id = mod_log_channel_id
 
+    def server_name(self, guild_id: int) -> str | None:
+        guild = self.client.get_guild(guild_id)
+        return guild.name if guild else None
+
     async def timeout(self, guild_id: int, user_id: int, minutes: int) -> None:
         guild = self.client.get_guild(guild_id)
         member = guild and (guild.get_member(user_id) or await guild.fetch_member(user_id))

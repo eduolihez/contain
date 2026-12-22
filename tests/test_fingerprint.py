@@ -1,3 +1,5 @@
+import pytest
+
 from contain.fingerprint import extract_domains, fingerprint
 
 
@@ -23,3 +25,11 @@ def test_extract_domains():
         "evil.com",
         "a.io",
     ]
+
+
+@pytest.mark.parametrize("text", [
+    "[free nitro](https://dlscord.gift)", "(https://dlscord.gift), hurry",
+    "go to https://dlscord.gift.", "**https://dlscord.gift**", "[https://dlscord.gift](x)",
+])
+def test_punctuation_around_a_link_is_not_part_of_the_domain(text):
+    assert extract_domains(text) == ["dlscord.gift"]

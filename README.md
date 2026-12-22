@@ -8,15 +8,17 @@ Incident response for Discord servers. Contain acts when an account is
 compromised or a scam wave hits, and gives moderators a timeline of what
 happened afterwards.
 
-> **Status:** early development. Compromised-account response is in the code but
-> has not run on a live server yet. Everything else below is planned.
+> **Status:** early development (alpha). Compromised-account response, the
+> honeypot, `/incident` and the Contain Support ticket bot are all implemented.
+> Contain Support runs on the support server; Contain's detection has not yet
+> been tested against a real compromised account.
 
-## Planned features
+## Features
 
 **Automatic response**
 - Detect a compromised account (sudden spam of the same link across channels)
   and time it out, strip its roles, and alert moderators.
-- Detect scam waves and contain them before they spread.
+- Detect known scam links and act on them immediately.
 - `/honeypot set` (admins only): Contain creates a `#honeypot` channel with a big notice, and anyone who writes in it is kicked after a DM explaining why. Moderators and bots are exempt. `/honeypot off` deletes the channel. Needs the Kick Members and Manage Channels permissions.
 
 **Forensics for moderators**
@@ -57,10 +59,12 @@ channel, so keep that channel staff-only.
 ## Run it
 
 ```
-cp .env.example .env   # add your bot token
-docker build -t contain .
-docker run --env-file .env contain
+cp .env.example .env   # add your bot tokens and IDs
+docker compose up -d --build
 ```
+
+This starts both bots: `contain` and `support`. Each keeps its own database in a
+Docker volume. To run only one, name it: `docker compose up -d contain`.
 
 You need a bot application from the Discord Developer Portal. Contain does not
 need the Administrator permission; grant only what each feature uses.

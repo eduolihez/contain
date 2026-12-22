@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 
 from contain.detector import Hit
+from contain.settings import GuildSettings
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS incidents (
@@ -25,6 +26,13 @@ CREATE TABLE IF NOT EXISTS honeypots (
 )
 """
 
+_SETTINGS = """
+CREATE TABLE IF NOT EXISTS guild_settings (
+    guild_id INTEGER PRIMARY KEY,
+    data TEXT NOT NULL
+)
+"""
+
 
 class Store:
     def __init__(self, path: str) -> None:
@@ -32,6 +40,7 @@ class Store:
         self._db.row_factory = sqlite3.Row
         self._db.execute(_SCHEMA)
         self._db.execute(_HONEYPOT)
+        self._db.execute(_SETTINGS)
         self._db.commit()
 
     def columns(self) -> list[str]:
@@ -62,6 +71,20 @@ class Store:
             "SELECT * FROM incidents WHERE guild_id = ? ORDER BY id", (guild_id,)
         )
         return [dict(r) for r in rows]
+
+    def settings(self, guild_id: int) -> GuildSettings:
+        row = self._db.execute(
+            "SELECT data FROM guild_settings WHERE guild_id = ?", (guild_id,)
+        ).fetchone()
+        return GuildSettings.from_json(row["data"]) if row else GuildSettings()
+
+    def save_settings(self, guild_id: int, settings: GuildSettings) -> None:
+        self._db.execute(
+            "INSERT INTO guild_settings (guild_id, data) VALUES (?, ?)"
+            " ON CONFLICT(guild_id) DO UPDATE SET data = excluded.data",
+            (guild_id, settings.to_json()),
+        )
+        self._db.commit()
 
     def set_honeypot(self, guild_id: int, channel_id: int) -> None:
         self._db.execute(

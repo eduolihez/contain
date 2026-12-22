@@ -8,11 +8,26 @@ from typing import Protocol
 from discord.utils import escape_markdown, escape_mentions
 
 from contain.detector import Hit
+from contain.settings import DEFAULTS, GuildSettings
 from contain.store import Store
 
 log = logging.getLogger(__name__)
 
-TIMEOUT_MINUTES = 60
+TIMEOUT_MINUTES = DEFAULTS.timeout_minutes
+
+
+def span(seconds: int) -> str:
+    """A length of time as people say it: "60 minutes", "2 hours 30 minutes", "28 days"."""
+    units = [("day", 86400), ("hour", 3600), ("minute", 60), ("second", 1)]
+    while len(units) > 1 and seconds < 2 * units[0][1]:
+        units.pop(0)  # "60 minutes" rather than "1 hour"
+    parts = []
+    for name, size in units:
+        count, seconds = divmod(seconds, size)
+        if count:
+            parts.append(f"{count} {name}{'' if count == 1 else 's'}")
+    return " ".join(parts)
+
 
 def _intro(server: str | None) -> str:
     where = f"in **{_clean(server)}**" if server else "in a server you are in"
@@ -33,12 +48,12 @@ def _ask_a_moderator(server: str | None) -> str:
     )
 
 
-def recovery_dm(server: str | None) -> str:
+def recovery_dm(server: str | None, minutes: int = TIMEOUT_MINUTES) -> str:
     return (
         f"{_intro(server)}\n\n"
         "Your account just posted the same message in several channels there. That usually "
         "means someone else is using it, so I removed the messages and timed you out for "
-        f"{TIMEOUT_MINUTES} minutes. You have not been banned.\n\n"
+        f"{span(minutes * 60)}. You have not been banned.\n\n"
         "If you didn't post them:\n"
         "1. Change your Discord password.\n"
         "2. Log out of all devices (User Settings > Devices).\n"
@@ -47,11 +62,11 @@ def recovery_dm(server: str | None) -> str:
     )
 
 
-def scam_dm(server: str | None) -> str:
+def scam_dm(server: str | None, minutes: int = TIMEOUT_MINUTES) -> str:
     return (
         f"{_intro(server)}\n\n"
         "Your account posted a link to a known scam site there, so I removed the message and "
-        f"timed you out for {TIMEOUT_MINUTES} minutes. You have not been banned.\n\n"
+        f"timed you out for {span(minutes * 60)}. You have not been banned.\n\n"
         "If you opened that link or didn't post it yourself, change your Discord password, "
         "log out of all devices (User Settings > Devices) and turn on 2FA with an "
         "authenticator app.\n\n"
@@ -84,7 +99,10 @@ def is_exempt(*, is_bot: bool, is_webhook: bool, can_moderate: bool) -> bool:
     return is_bot or is_webhook or can_moderate
 
 
-async def respond(hit: Hit, *, actions: Actions, store: Store, now: float) -> str:
+async def respond(
+    hit: Hit, *, actions: Actions, store: Store, now: float,
+    settings: GuildSettings = DEFAULTS,
+) -> str:
     failed: list[str] = []
 
     async def step(name: str, coro) -> None:
@@ -94,11 +112,12 @@ async def respond(hit: Hit, *, actions: Actions, store: Store, now: float) -> st
             log.warning("step %s failed", name)
             failed.append(name)
 
-    await step("timeout", actions.timeout(hit.guild_id, hit.user_id, TIMEOUT_MINUTES))
+    await step("timeout", actions.timeout(
+        hit.guild_id, hit.user_id, settings.timeout_minutes))
     for channel_id, message_id in hit.message_ids:
         await step("delete", actions.delete_message(channel_id, message_id))
     build_dm = scam_dm if hit.reason == "scam-link" else recovery_dm
-    text = build_dm(actions.server_name(hit.guild_id))
+    text = build_dm(actions.server_name(hit.guild_id), settings.timeout_minutes)
     await step("dm", actions.dm(hit.user_id, text))
 
     label = "partial" if failed else "timeout+delete"
@@ -109,7 +128,8 @@ async def respond(hit: Hit, *, actions: Actions, store: Store, now: float) -> st
     else:
         text = (
             f"Compromised account suspected: <@{hit.user_id}> posted the same message in "
-            f"{len(hit.channel_ids)} channels within a minute. Action: {label}."
+            f"{len(hit.channel_ids)} channels within "
+            f"{span(settings.spam_window_seconds)}. Action: {label}."
         )
     if failed:
         text += " Failed steps: " + ", ".join(dict.fromkeys(failed)) + "."

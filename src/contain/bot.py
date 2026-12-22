@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import time
 from datetime import timedelta
 
@@ -15,8 +16,11 @@ from contain.detector import Hit, SpamDetector
 from contain.fingerprint import fingerprint
 from contain.responder import Actions, is_exempt, respond, respond_honeypot
 from contain.scamdomains import scam_domains_in
+from contain.settings_commands import build_settings_group
 from contain.store import Store
 from contain.timeline import Event, build_timeline, incident_events, render
+
+log = logging.getLogger(__name__)
 
 
 async def handle_message(
@@ -26,22 +30,24 @@ async def handle_message(
 ) -> Hit | None:
     if is_exempt(is_bot=is_bot, is_webhook=is_webhook, can_moderate=can_moderate):
         return None
+    settings = store.settings(guild_id)
     scam = scam_domains_in(content)
     if scam:
         digest = hashlib.sha256(("scam:" + ",".join(scam)).encode()).hexdigest()
         hit = Hit(guild_id, user_id, digest, (channel_id,), ((channel_id, message_id),),
                   reason="scam-link")
-        await respond(hit, actions=actions, store=store, now=now)
+        await respond(hit, actions=actions, store=store, now=now, settings=settings)
         return hit
     fp = fingerprint(content)
     if fp is None:
         return None
     hit = detector.observe(
         guild_id=guild_id, user_id=user_id, channel_id=channel_id, message_id=message_id,
-        fingerprint=fp, now=now,
+        fingerprint=fp, now=now, threshold=settings.spam_channels,
+        window=settings.spam_window_seconds,
     )
     if hit is not None:
-        await respond(hit, actions=actions, store=store, now=now)
+        await respond(hit, actions=actions, store=store, now=now, settings=settings)
     return hit
 
 
@@ -117,10 +123,17 @@ async def remove_honeypot(guild, store: Store) -> bool:
     return True
 
 
+# Discord refuses timeouts over 28 days, and its clock may not match ours.
+LONGEST_TIMEOUT = timedelta(days=28) - timedelta(minutes=1)
+
+
 class DiscordActions:
-    def __init__(self, client: discord.Client, mod_log_channel_id: int | None) -> None:
+    def __init__(
+        self, client: discord.Client, mod_log_channel_id: int | None, store: Store | None = None,
+    ) -> None:
         self.client = client
         self.mod_log_channel_id = mod_log_channel_id
+        self.store = store
 
     def server_name(self, guild_id: int) -> str | None:
         guild = self.client.get_guild(guild_id)
@@ -131,7 +144,8 @@ class DiscordActions:
         member = guild and (guild.get_member(user_id) or await guild.fetch_member(user_id))
         if member is None:
             raise LookupError("member not found")
-        await member.timeout(timedelta(minutes=minutes), reason="Contain: compromised account")
+        length = min(timedelta(minutes=minutes), LONGEST_TIMEOUT)
+        await member.timeout(length, reason="Contain: compromised account")
 
     async def kick(self, guild_id: int, user_id: int) -> None:
         guild = self.client.get_guild(guild_id)
@@ -151,11 +165,14 @@ class DiscordActions:
         await user.send(text)
 
     async def alert(self, guild_id: int, text: str) -> None:
-        if self.mod_log_channel_id is None:
-            return
-        channel = self.client.get_channel(self.mod_log_channel_id)
-        if channel is not None:
-            await channel.send(text, allowed_mentions=discord.AllowedMentions.none())
+        """Post in the server's own alert channel; never in a channel of another server."""
+        own = self.store.settings(guild_id).mod_log_channel_id if self.store else None
+        for channel_id in (own, self.mod_log_channel_id):
+            channel = channel_id and self.client.get_channel(channel_id)
+            if channel and channel.guild.id == guild_id:
+                await channel.send(text, allowed_mentions=discord.AllowedMentions.none())
+                return
+        log.warning("no alert channel for this server")
 
 
 def build_intents() -> discord.Intents:
@@ -178,7 +195,7 @@ def build_client(config: Config) -> discord.Client:
     tree = app_commands.CommandTree(client)
     detector = SpamDetector()
     store = Store("data/contain.db")
-    actions = DiscordActions(client, config.mod_log_channel_id)
+    actions = DiscordActions(client, config.mod_log_channel_id, store)
 
     @tasks.loop(hours=24)
     async def purge() -> None:
@@ -239,6 +256,7 @@ def build_client(config: Config) -> discord.Client:
         await interaction.followup.send(text, ephemeral=True)
 
     tree.add_command(honeypot)
+    tree.add_command(build_settings_group(store))
 
     @client.event
     async def on_ready() -> None:

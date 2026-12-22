@@ -169,3 +169,12 @@ describe("pages", () => {
     expect((await call("/", {})).status).toBe(200);
   });
 });
+
+describe("search engines", () => {
+  it("get a description on the two public pages", async () => {
+    for (const path of ["", "/privacy"]) {
+      const body = await (await call(path)).text();
+      expect(body).toMatch(/<meta name="description" content="[^"]{50,160}">/);
+    }
+  });
+});

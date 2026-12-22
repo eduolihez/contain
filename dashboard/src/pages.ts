@@ -14,12 +14,13 @@ const SECTIONS: [string, string[]][] = [
   ["Hacked moderator accounts", ["mod_watch", "mod_action_limit", "mod_window_seconds"]],
 ];
 
-function page(title: string, content: Html, user?: Session | null, status = 200): Response {
+function page(title: string, content: Html, user?: Session | null, status = 200, description?: string): Response {
   const account = user && html`<form method="post" action="${ROOT}/logout">
     <span>${user.username}</span> <button class="quiet">Log out</button></form>`;
   const document = html`<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+${description && html`<meta name="description" content="${description}">`}
 <title>${title} · Contain</title><link rel="stylesheet" href="${ROOT}/style.css"></head>
 <body>
 <header><a href="${ROOT}">Contain</a>${account}</header>
@@ -36,7 +37,8 @@ export async function home(request: Request, env: Env): Promise<Response> {
   const user = await session(request, env);
   if (!user) {
     return page("Settings panel", html`<p>Change how Contain protects the Discord servers you own or administer.</p>
-      <p><a class="button" href="${ROOT}/login">Log in with Discord</a></p>`);
+      <p><a class="button" href="${ROOT}/login">Log in with Discord</a></p>`, null, 200,
+      "Settings panel for Contain, the Discord bot that stops scam waves from hacked accounts.");
   }
   const guilds = await listGuilds(env, user.guildIds);
   const list = guilds.length
@@ -132,5 +134,6 @@ export function privacy(): Response {
     <p>The panel runs on Cloudflare, which processes your IP address to serve the pages and to limit
     repeated logins.</p>
     <h2>Questions</h2>
-    <p>Open an issue at <a href="https://github.com/eduolihez/contain/issues">github.com/eduolihez/contain</a>.</p>`);
+    <p>Open an issue at <a href="https://github.com/eduolihez/contain/issues">github.com/eduolihez/contain</a>.</p>`, null, 200,
+    "What the Contain settings panel stores about you and your Discord server, and for how long.");
 }

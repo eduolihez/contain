@@ -151,7 +151,7 @@ def test_command_replies_are_private_embeds(path, args, tmp_path, monkeypatch):
     monkeypatch.setattr(bot, "remove_honeypot", nothing)
     monkeypatch.setattr(bot, "restore", give_back)
     monkeypatch.setattr(bot, "notify_owner", nothing)
-    client = bot.build_client(NS(mod_log_channel_id=None, retention_days=30))
+    client = bot.build_client(NS(mod_log_channel_id=None, retention_days=30, panel_url=None))
     command = client._connection._command_tree.get_command(path[0])
     for name in path[1:]:
         command = command.get_command(name)

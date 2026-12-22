@@ -612,3 +612,15 @@ def test_a_database_error_does_not_silence_the_alert(broken, monkeypatch):
     happen(store, a, *three())
     assert "alert" in names(a) and a.calls[-1][1] == OWNER and "timeout" in names(a)
     assert ("remove_roles" in names(a)) == (broken != "save_roles")
+
+
+@pytest.mark.parametrize(("power", "owner", "says"), [
+    (Power(removable=(11,), kept=("Admin",)), False, "roles I can't remove"),
+    (Power(removable=(11,)), True, "server owner"),
+], ids=["kept roles", "the owner"])
+def test_the_alert_says_outside_the_embed_that_the_account_keeps_power(power, owner, says):
+    store, a = server(), FakeActions(power=power)
+    actor = OWNER if owner else MOD
+    happen(store, a, *three(actor=actor))
+    alerted = [m for m in a.sent if "`" in m.content]
+    assert alerted and all(says in m.content for m in alerted)

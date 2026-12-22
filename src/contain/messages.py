@@ -30,6 +30,8 @@ STEPS = {
     "timeout": "time them out", "delete": "delete every message", "dm": "send them a DM",
     "kick": "kick them", "ban": "ban them", "roles": "remove their roles",
 }
+# A step in this list leaves the account able to do harm until someone does it.
+URGENT = ("roles", "timeout", "kick", "ban")
 
 
 @dataclass(frozen=True)
@@ -202,12 +204,21 @@ def owner_alert_dm(server: str | None, sent: Message, *, is_owner: bool) -> Mess
 
 def alert(
     title: str, user_id: int, what: str, *, done: Iterable[str] = (),
-    failed: Iterable[str] = (), notes: Iterable[str] = (), color: int = RED,
+    failed: Iterable[str] = (), notes: Iterable[str] = (), color: int = RED, left: str = "",
 ) -> Message:
-    """For the moderators. `done` reads as "I ..."; `failed` holds step names."""
-    done, failed = list(done), [STEPS[step] for step in dict.fromkeys(failed)]
+    """For the moderators. `done` reads as "I ..."; `failed` holds step names.
+
+    `left` is what still needs a person. It goes outside the embed, as the urgent failed
+    steps do, so that hiding embeds doesn't hide it.
+    """
+    done, failed = list(done), list(dict.fromkeys(failed))
+    urgent = [STEPS[step] for step in failed if step in URGENT]
+    if urgent:
+        left = f"{left} I couldn't {join(urgent)}. Do it by hand now.".strip()
+    failed = [STEPS[step] for step in failed]
+    content = f"<@{user_id}> (`{user_id}`) {what}."
     return Message(
-        f"<@{user_id}> (`{user_id}`) {what}.",
+        f"{content}\n⚠️ {left}" if left else content,
         _embed(title, "\n".join(notes), color=color, logo=True, fields=[
             ("What I did", _sentence(done) if done else ""),
             ("What I couldn't do", _sentence(failed) if failed else ""),

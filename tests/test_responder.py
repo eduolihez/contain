@@ -17,11 +17,11 @@ INVITE = "https://discord.gg/abc123"
 class FakeActions:
     """Records each call. Messages are kept whole in `sent` and as plain text in `calls`."""
 
-    def __init__(self, fail=(), *, bannable=True, bots=(), power=None, invite=None):
+    def __init__(self, fail=(), *, bannable=True, kickable=True, bots=(), power=None, invite=None):
         self.fail = set(fail)
         self.calls, self.sent, self.invites = [], [], []
         self.link = invite
-        self.bannable, self.bots = bannable, bots
+        self.bannable, self.kickable, self.bots = bannable, kickable, bots
         self.roles = power or Power(removable=(11, 12))
 
     async def _do(self, name, *args):
@@ -60,6 +60,9 @@ class FakeActions:
 
     async def can_ban(self, guild_id, user_id):
         return self.bannable
+
+    async def can_kick(self, guild_id, user_id):
+        return self.kickable
 
     def owner_id(self, guild_id):
         return OWNER
@@ -189,10 +192,72 @@ def test_a_slow_invite_does_not_hold_up_the_kick(monkeypatch):
 
     class Slow(FakeActions):
         async def invite(self, guild_id, *, avoid_channel_id):
-            await asyncio.sleep(30)
+            await asyncio.sleep(0.5)
+            return INVITE
 
     a = Slow()
     assert trap(a) == "honeypot-kick" and "kick" in names(a)
+    assert INVITE not in a.sent[0].content, "the invite came too late to be waited for"
+
+
+def test_a_slow_permission_check_counts_against_the_same_limit(monkeypatch):
+    monkeypatch.setattr(responder, "INVITE_SECONDS", 0.01)
+
+    class Slow(FakeActions):
+        async def can_kick(self, guild_id, user_id):
+            await asyncio.sleep(0.5)
+            return True
+
+    a = Slow(invite=INVITE)
+    assert trap(a) == "honeypot-kick" and a.invites == [] and "kick" in names(a)
+
+
+def test_no_invite_for_someone_contain_cannot_kick():
+    a, store = FakeActions(invite=INVITE, kickable=False, fail={"kick"}), Store(":memory:")
+    for message_id in (50, 51, 52):
+        asyncio.run(respond_honeypot(9, 1, 5, message_id, actions=a, store=store, now=2.0))
+    assert a.invites == [] and names(a).count("kick") == 3
+    assert all(INVITE not in message.content for message in a.sent)
+
+
+def test_a_burst_in_the_honeypot_is_handled_once():
+    class Yielding(FakeActions):
+        async def invite(self, guild_id, *, avoid_channel_id):
+            await asyncio.sleep(0.01)
+            return await super().invite(guild_id, avoid_channel_id=avoid_channel_id)
+
+    a, store = Yielding(invite=INVITE), Store(":memory:")
+
+    async def burst():
+        return await asyncio.gather(*(
+            respond_honeypot(9, 1, 5, message_id, actions=a, store=store, now=2.0)
+            for message_id in (50, 51, 52)))
+
+    labels = asyncio.run(burst())
+    assert sorted(labels) == ["honeypot-delete", "honeypot-delete", "honeypot-kick"]
+    assert [c[2] for c in a.calls if c[0] == "delete"] == [50, 51, 52]
+    assert len(a.invites) == 1
+    assert names(a).count("dm") == names(a).count("kick") == names(a).count("alert") == 1
+    assert names(a).index("dm") < names(a).index("kick")
+    assert INVITE in a.sent[0].content
+    assert len(store.list_incidents(9)) == 1
+
+
+def test_after_a_flow_that_blew_up_the_next_message_is_handled_in_full():
+    class Broken(FakeActions):
+        broken = True
+
+        def server_name(self, guild_id):
+            if self.broken:
+                raise RuntimeError("boom")
+            return SERVER
+
+    a, store = Broken(), Store(":memory:")
+    with pytest.raises(RuntimeError):
+        asyncio.run(respond_honeypot(9, 1, 5, 50, actions=a, store=store, now=2.0))
+    a.broken = False
+    assert asyncio.run(
+        respond_honeypot(9, 1, 5, 51, actions=a, store=store, now=3.0)) == "honeypot-kick"
 
 
 def test_the_alert_does_not_claim_an_invite_that_was_not_delivered():

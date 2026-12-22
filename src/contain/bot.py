@@ -220,6 +220,12 @@ class DiscordActions:
         await guild.ban(discord.Object(user_id), reason=reason, delete_message_seconds=0)
 
     async def can_ban(self, guild_id: int, user_id: int) -> bool:
+        return await self._can_remove(guild_id, user_id, "ban_members")
+
+    async def can_kick(self, guild_id: int, user_id: int) -> bool:
+        return await self._can_remove(guild_id, user_id, "kick_members")
+
+    async def _can_remove(self, guild_id: int, user_id: int, permission: str) -> bool:
         guild = self.client.get_guild(guild_id)
         if guild is None or user_id == guild.owner_id:
             return False
@@ -227,7 +233,8 @@ class DiscordActions:
             member = guild.get_member(user_id) or await guild.fetch_member(user_id)
         except discord.HTTPException:
             return False
-        return guild.me.guild_permissions.ban_members and member.top_role < guild.me.top_role
+        return (getattr(guild.me.guild_permissions, permission)
+                and member.top_role < guild.me.top_role)
 
     async def is_bot(self, user_id: int) -> bool:
         try:
@@ -249,7 +256,12 @@ class DiscordActions:
     async def invite(self, guild_id: int, *, avoid_channel_id: int) -> str | None:
         """A one-use invite to a channel everyone can see. None if Contain can't make one."""
         guild = self.client.get_guild(guild_id)
-        for channel in guild.text_channels if guild else ():
+        # Only Contain's own roles switch invites on: @everyone usually has Create Invite.
+        if guild is None or not any(
+                role.permissions.create_instant_invite or role.permissions.administrator
+                for role in guild.me.roles if not role.is_default()):
+            return None
+        for channel in guild.text_channels:
             if (channel.id != avoid_channel_id
                     and channel.permissions_for(guild.default_role).view_channel
                     and channel.permissions_for(guild.me).create_instant_invite):

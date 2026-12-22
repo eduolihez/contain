@@ -58,6 +58,7 @@ class Actions(Protocol):
     async def kick(self, guild_id: int, user_id: int) -> None: ...
     async def ban(self, guild_id: int, user_id: int, reason: str) -> None: ...
     async def can_ban(self, guild_id: int, user_id: int) -> bool: ...
+    async def can_kick(self, guild_id: int, user_id: int) -> bool: ...
     async def is_bot(self, user_id: int) -> bool: ...
 
 
@@ -111,7 +112,29 @@ async def respond_honeypot(
     """Someone wrote in the trap channel: delete, explain by DM, then kick.
 
     When this kick would be the one that gets them banned, ban them straight away.
+    A burst is handled once: while that runs, later messages are only deleted, so there
+    is one DM, sent before the kick, and one invite.
     """
+    account = (guild_id, user_id)
+    if account in store.trapping:
+        try:
+            await actions.delete_message(channel_id, message_id)
+        except Exception:  # noqa: BLE001
+            log.warning("step delete failed")
+        return "honeypot-delete"
+    store.trapping.add(account)  # before the first await
+    try:
+        return await _spring_trap(
+            guild_id, user_id, channel_id, message_id,
+            actions=actions, store=store, now=now, settings=settings)
+    finally:
+        store.trapping.discard(account)
+
+
+async def _spring_trap(
+    guild_id: int, user_id: int, channel_id: int, message_id: int,
+    *, actions: Actions, store: Store, now: float, settings: GuildSettings,
+) -> str:
     failed: list[str] = []
     since = now - settings.kick_window_minutes * 60
     ban = (settings.kick_ban
@@ -127,7 +150,7 @@ async def respond_honeypot(
 
     await step("delete", actions.delete_message(channel_id, message_id))
     server = actions.server_name(guild_id)
-    invite = None if ban else await _way_back(actions, guild_id, channel_id)
+    invite = None if ban else await _way_back(actions, guild_id, user_id, channel_id)
     message = ban_dm(server, settings) if ban else honeypot_dm(server, invite)
     await step("dm", actions.dm(user_id, message))  # before the kick: no shared server after
     if ban:
@@ -157,11 +180,20 @@ async def respond_honeypot(
     return label
 
 
-async def _way_back(actions: Actions, guild_id: int, honeypot_id: int) -> str | None:
-    """An invite for whoever wrote in the honeypot by mistake. The kick doesn't depend on it."""
+async def _way_back(
+    actions: Actions, guild_id: int, user_id: int, honeypot_id: int,
+) -> str | None:
+    """An invite for whoever wrote in the honeypot by mistake. The kick doesn't depend on it.
+
+    None for someone Contain cannot kick: they stay, and each message would make another.
+    """
+    async def make() -> str | None:
+        if not await actions.can_kick(guild_id, user_id):
+            return None
+        return await actions.invite(guild_id, avoid_channel_id=honeypot_id)
+
     try:
-        return await asyncio.wait_for(
-            actions.invite(guild_id, avoid_channel_id=honeypot_id), INVITE_SECONDS)
+        return await asyncio.wait_for(make(), INVITE_SECONDS)
     except Exception:  # noqa: BLE001
         log.warning("could not create an invite for a kicked member")
         return None
@@ -321,8 +353,13 @@ async def _lock_moderator(
                      "remove. Take that away in Server Settings > Roles.")
     if roles_removed:
         notes.append("When the account is safe again, /restore gives the roles back.")
+    left = ""
+    if is_owner:
+        left = "This is the server owner's account, so I couldn't stop it. Check it now."
+    elif power.kept:
+        left = "They still have roles I can't remove. Remove them by hand now."
     message = alert("This moderator account may be hacked", user_id, what,
-                    done=done, failed=failed, notes=notes)
+                    done=done, failed=failed, notes=notes, left=left)
 
     label = "alert-only" if is_owner else "partial" if failed or power.kept else "mod-lock"
     store.locked_at[(guild_id, user_id)] = now

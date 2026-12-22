@@ -8,6 +8,7 @@ from contain import messages
 from contain.messages import (
     HONEYPOT_NOTICE,
     MESSAGE_LIMIT,
+    STEPS,
     alert,
     ban_dm,
     honeypot_dm,
@@ -146,3 +147,13 @@ def test_a_reply_is_a_plain_box_without_images():
     assert embed.description == "Honeypot is off." and embed.image.url is None
     assert reply("x" * 5000, title="Settings").title == "Settings"
     assert len(reply("x" * 5000).description) == 4096
+
+
+@pytest.mark.parametrize("step", ["roles", "timeout", "kick", "ban"])
+def test_an_alert_says_outside_the_embed_what_is_left_to_do(step):
+    content = alert("x", 7, "did a thing", failed=[step]).content
+    assert STEPS[step] in content and "by hand" in content
+
+
+def test_an_alert_with_nothing_left_to_do_asks_for_nothing():
+    assert "by hand" not in alert("x", 7, "did a thing", failed=["delete", "dm"]).content

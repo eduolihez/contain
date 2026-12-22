@@ -6,7 +6,7 @@ All notable changes are listed here. Each GitHub release is also posted to the
 ## Unreleased
 
 - Contain's DMs, alerts, honeypot notice and command replies are now embeds, and the DMs and the notice have a banner. Without Embed Links, alerts and the notice are posted as plain text.
-- The honeypot's kick DM has an invite back to the server that works once and expires after 7 days. Contain now asks for Create Invite, and sends the DM without a link if it doesn't have it.
+- The honeypot's kick DM has an invite back to the server that works once and expires after 7 days. Contain now asks for Create Invite on its own role, and sends the DM without a link if the role doesn't have it.
 - `/settings`: each server sets its own limits, timeout length and alert channel. Alerts from one server never go to another server's channel.
 - Ban after repeated kicks (`/settings kicks`, off by default): 3 kicks within 24 hours unless you change it. Contain now asks for Ban Members.
 - Lock for hacked moderator accounts (`/settings moderators`, off by default, server owner only). Contain removes the account's roles, times it out and alerts the owner by DM after spam, a scam link, or 3 bans, kicks or deletions within 60 seconds. `/restore` gives the roles back. While the lock is on, only the owner can change the detection settings, and the owner hears when someone else changes settings, the honeypot or uses `/restore`. Contain now asks for Manage Roles, and its role has to be above your moderators' roles.

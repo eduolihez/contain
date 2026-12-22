@@ -12,7 +12,14 @@ from contain.messages import alert
 from contain.store import Store
 
 MESSAGE = alert("Honeypot triggered", 7, "wrote in the trap channel", failed=["kick"])
-ME, EVERYONE = "me", "everyone"
+EVERYONE = "everyone"
+
+
+def role(*, default=False, **permissions):
+    return NS(permissions=discord.Permissions(**permissions), is_default=lambda: default)
+
+
+ME = NS(roles=[role(default=True), role(create_instant_invite=True)])
 
 
 def forbidden():
@@ -26,7 +33,9 @@ class Channel:
         self.mine = discord.Permissions(embed_links=embeds, create_instant_invite=may_invite)
 
     def permissions_for(self, who):
-        return self.mine if who == ME else discord.Permissions(view_channel=self.visible)
+        if who == EVERYONE:
+            return discord.Permissions(view_channel=self.visible)
+        return self.mine
 
     async def send(self, content, **kw):
         if self.refuses and "embed" in kw:
@@ -67,8 +76,8 @@ def test_a_dm_goes_out_as_text_and_embed():
     assert sent == [(MESSAGE.content, MESSAGE.embed)]
 
 
-def invite(*channels):
-    guild = NS(id=9, me=ME, default_role=EVERYONE, text_channels=list(channels))
+def invite(*channels, me=ME):
+    guild = NS(id=9, me=me, default_role=EVERYONE, text_channels=list(channels))
     actions = DiscordActions(NS(get_guild=lambda gid: guild), None, Store(":memory:"))
     return asyncio.run(actions.invite(9, avoid_channel_id=1))
 
@@ -84,6 +93,41 @@ def test_the_invite_is_for_a_public_channel_that_is_not_the_honeypot():
 
 def test_without_a_suitable_channel_there_is_no_invite():
     assert invite(Channel(1), Channel(2, may_invite=False)) is None
+
+
+def test_create_invite_from_everyone_alone_does_not_switch_invites_on():
+    general = Channel(4)  # its effective permissions include what @everyone has
+    me = NS(roles=[role(default=True, create_instant_invite=True), role()])
+    assert invite(general, me=me) is None and general.made == []
+
+
+def test_an_administrator_role_switches_invites_on():
+    me = NS(roles=[role(default=True), role(administrator=True)])
+    assert invite(Channel(4), me=me) == "https://discord.gg/4"
+
+
+def kickable(*, target=1, rank=1, allowed=True, gone=False):
+    class NotFound(discord.NotFound):
+        def __init__(self):
+            super().__init__(NS(status=404, reason="Not Found"), "gone")
+
+    async def fetch_member(user_id):
+        if gone:
+            raise NotFound()
+        return NS(top_role=rank)
+
+    me = NS(top_role=5, guild_permissions=discord.Permissions(kick_members=allowed))
+    guild = NS(id=9, owner_id=42, me=me, get_member=lambda uid: None, fetch_member=fetch_member)
+    actions = DiscordActions(NS(get_guild=lambda gid: guild), None, Store(":memory:"))
+    return asyncio.run(actions.can_kick(9, target))
+
+
+def test_contain_knows_who_it_can_kick():
+    assert kickable()
+    assert not kickable(rank=5), "as high as Contain"
+    assert not kickable(allowed=False)
+    assert not kickable(target=42), "the owner"
+    assert not kickable(gone=True), "already out"
 
 
 @pytest.mark.parametrize(("path", "args"), [

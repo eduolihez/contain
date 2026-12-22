@@ -29,6 +29,7 @@ from contain.restore import restore
 from contain.scamdomains import scam_domains_in
 from contain.settings_commands import build_settings_group
 from contain.store import Store
+from contain.sync import http_post, safe_sync
 from contain.timeline import Event, build_timeline, incident_events, render
 
 log = logging.getLogger(__name__)
@@ -309,6 +310,13 @@ def build_client(config: Config) -> discord.Client:
     async def purge() -> None:
         store.purge_older_than(now=time.time(), retention_days=config.retention_days)
 
+    post = http_post(config.panel_url, config.panel_key) if config.panel_url else None
+
+    @tasks.loop(seconds=30)
+    async def panel_sync() -> None:
+        await safe_sync(post=post, client=client, store=store, actions=actions,
+                        retention_days=config.retention_days)
+
     @tree.command(name="incident", description="Show what happened to a member: a timeline.")
     @app_commands.describe(member="The member to look into")
     @app_commands.default_permissions(moderate_members=True)
@@ -389,6 +397,8 @@ def build_client(config: Config) -> discord.Client:
         await tree.sync()
         if not purge.is_running():
             purge.start()
+        if post and not panel_sync.is_running():
+            panel_sync.start()
 
     @client.event
     async def on_audit_log_entry_create(entry: discord.AuditLogEntry) -> None:

@@ -9,6 +9,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, fields
 
+import aiohttp
 import discord
 
 from contain.messages import owner_notice_dm
@@ -137,3 +138,27 @@ async def sync_once(
     ]
     if results:
         await post(body(results))
+
+
+async def safe_sync(**kwargs) -> None:
+    """One round that never raises: an error escaping a tasks.loop stops it for good."""
+    try:
+        await sync_once(**kwargs)
+    except Exception as exc:  # noqa: BLE001 - whatever it is, try again next round
+        log.warning("panel sync failed: %s", exc)
+
+
+def http_post(url: str, key: str) -> Callable[[dict], Awaitable[object]]:
+    """POST the bot's side of the sync. No redirects: the key only goes to PANEL_URL."""
+    async def post(body: dict) -> object:
+        timeout = aiohttp.ClientTimeout(total=10)
+        async with (
+            aiohttp.ClientSession(timeout=timeout) as session,
+            session.post(f"{url}/api/sync", json=body, allow_redirects=False,
+                         headers={"Authorization": f"Bearer {key}"}) as response,
+        ):
+            if response.status != 200:
+                raise RuntimeError(f"the panel answered {response.status}")
+            return await response.json()
+
+    return post

@@ -8,7 +8,7 @@ import discord
 
 from contain.settings import GuildSettings
 from contain.store import Store
-from contain.sync import apply_change, snapshot, sync_once
+from contain.sync import apply_change, safe_sync, snapshot, sync_once
 from tests.test_responder import FakeActions
 
 GUILD, OWNER, ADMIN, MEMBER, CHANNEL = 1, 9, 5, 6, 77
@@ -148,3 +148,11 @@ def test_snapshot_uses_string_ids():
     assert data["settings"]["mod_log_channel_id"] == "77"
     assert data["channels"] == [{"id": "77", "name": "mod-log"}]
     assert data["missing"] == []
+
+
+def test_sync_loop_survives_an_error():
+    async def post(body):
+        raise OSError("panel is down")
+
+    asyncio.run(safe_sync(
+        post=post, client=Client(), store=Store(":memory:"), actions=Actions(), retention_days=30))

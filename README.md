@@ -8,9 +8,10 @@ Incident response for Discord servers. Contain acts when an account is
 compromised or a scam wave hits, and gives moderators a timeline of what
 happened afterwards.
 
-> **Status:** early development, and not open for invites yet. We have tested the
-> response to a spamming account on our own support server. Bans after repeated
-> kicks and the moderator lock are in the code but have not run on a live server.
+> **Status:** early development (alpha), and not open for invites yet. On our own
+> support server we have tested the response to a spamming account, the honeypot
+> kick, and the moderator lock with `/restore`. Bans after repeated kicks are in the
+> code but have not run on a live server. The Contain Support ticket bot runs there too.
 
 ## Features
 
@@ -114,10 +115,12 @@ channel, so keep that channel staff-only.
 ## Run it
 
 ```
-cp .env.example .env   # add your bot token
-docker build -t contain .
-docker run --env-file .env contain
+cp .env.example .env   # add your bot tokens and IDs
+docker compose up -d --build
 ```
+
+This starts both bots: `contain` and `support`. Each keeps its own database in a
+Docker volume. To run only one, name it: `docker compose up -d contain`.
 
 You need a bot application from the Discord Developer Portal. Contain does not
 need the Administrator permission; grant only what each feature uses. Bans after

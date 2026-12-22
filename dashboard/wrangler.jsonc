@@ -12,14 +12,14 @@
   "vars": {
     "PUBLIC_URL": "https://eduolihez.com/app/contain",
     // Public application id from the Developer Portal; filled in at deploy time.
-    "DISCORD_CLIENT_ID": ""
+    "DISCORD_CLIENT_ID": "1584561743190032386"
   },
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "contain-panel",
       // Replaced with the real id from `wrangler d1 create` at deploy time.
-      "database_id": "00000000-0000-0000-0000-000000000000"
+      "database_id": "00597c04-fc85-43c2-ab63-b93d4bd018ce"
     }
   ],
   "ratelimits": [

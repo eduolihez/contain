@@ -62,6 +62,8 @@ class Store:
     def __init__(self, path: str) -> None:
         # In memory only. One moderator account is locked or restored at a time.
         self.locked_at: dict[tuple[int, int], float] = {}
+        # Accounts the honeypot is dealing with right now.
+        self.trapping: set[tuple[int, int]] = set()
         self._account_locks: WeakValueDictionary = WeakValueDictionary()
         self._db = sqlite3.connect(path)
         self._db.row_factory = sqlite3.Row

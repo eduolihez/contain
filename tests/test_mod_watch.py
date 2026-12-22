@@ -119,7 +119,7 @@ def test_the_alert_names_the_roles_it_could_not_remove():
     a = FakeActions(power=Power(removable=(11,), kept=("Admin",)), fail={"timeout"})
     happen(store, a, *three())
     alert = next(c[2] for c in a.calls if c[0] == "alert")
-    assert "Admin" in alert and "still" in alert and "timeout" in alert
+    assert "Admin" in alert and "still" in alert and "Time them out" in alert
     assert store.list_incidents(GUILD)[0]["action"] == "partial"
 
 
@@ -429,8 +429,8 @@ def test_while_watching_only_the_owner_can_loosen_detection(change):
 
 
 def slash(store, actor, sent):
-    async def send_message(text, *, ephemeral):
-        sent.append(text)
+    async def send_message(*, embed, ephemeral):
+        sent.append(embed.description)
 
     guild = NS(id=GUILD, owner_id=OWNER, me=ME)
     return NS(guild=guild, user=actor, response=NS(send_message=send_message))
@@ -612,3 +612,15 @@ def test_a_database_error_does_not_silence_the_alert(broken, monkeypatch):
     happen(store, a, *three())
     assert "alert" in names(a) and a.calls[-1][1] == OWNER and "timeout" in names(a)
     assert ("remove_roles" in names(a)) == (broken != "save_roles")
+
+
+@pytest.mark.parametrize(("power", "owner", "says"), [
+    (Power(removable=(11,), kept=("Admin",)), False, "roles I can't remove"),
+    (Power(removable=(11,)), True, "server owner"),
+], ids=["kept roles", "the owner"])
+def test_the_alert_says_outside_the_embed_that_the_account_keeps_power(power, owner, says):
+    store, a = server(), FakeActions(power=power)
+    actor = OWNER if owner else MOD
+    happen(store, a, *three(actor=actor))
+    alerted = [m for m in a.sent if "`" in m.content]
+    assert alerted and all(says in m.content for m in alerted)

@@ -1,25 +1,29 @@
-"""Generate the banner images used by the server's embeds.
+"""Generate the banner images used in Discord embeds.
 
-Run: uv run --with pillow python scripts/make_banners.py
-Writes PNGs to brand/server/. Needs the Segoe UI fonts (Windows).
+Run: uv run --with pillow python scripts/make_banners.py [server|dm]
+Writes PNGs to brand/server/ (posts in the support server) and brand/dm/ (what the bot sends).
+Needs the Segoe UI fonts (Windows).
 """
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-OUT = Path(__file__).resolve().parent.parent / "brand" / "server"
+BRAND = Path(__file__).resolve().parent.parent / "brand"
 FONTS = Path("C:/Windows/Fonts")
 W, H = 1200, 400
 
 TEAL = (45, 212, 191)
 AMBER = (251, 191, 36)
+RED = (248, 113, 113)
 BG_TOP = (11, 18, 32)
 
-# name -> (eyebrow, title, subtitle, accent)
-BANNERS: dict[str, tuple[str, str, str, tuple[int, int, int]]] = {
+Banner = tuple[str, str, str, tuple[int, int, int]]  # eyebrow, title, subtitle, accent
+
+SERVER: dict[str, Banner] = {
     "welcome": ("CONTAIN | SUPPORT", "Welcome", "Compromised accounts, contained.", TEAL),
     "rules": ("COMMUNITY", "Server rules", "Short list. Easy to follow.", TEAL),
     "status": ("LIVE", "Status", "What is running, and what is not.", TEAL),
@@ -27,6 +31,18 @@ BANNERS: dict[str, tuple[str, str, str, tuple[int, int, int]]] = {
     "announcements": ("NEWS", "Announcements", "What is new with Contain.", TEAL),
     "tickets": ("SUPPORT", "Open a ticket", "Pick a category and the staff will reply.", AMBER),
 }
+
+# contain/messages.py links to these by name, on the main branch.
+DM: dict[str, Banner] = {
+    "timeout": ("ACCOUNT SECURITY", "Account timed out", "Someone else may be using it.", AMBER),
+    "kick": ("HONEYPOT", "Kicked, not banned", "You can come back to the server.", AMBER),
+    "ban": ("REPEATED KICKS", "Account banned", "It was kicked too many times.", RED),
+    "moderator": ("ACCOUNT SECURITY", "Is this you?", "Someone else may be using your account.",
+                  RED),
+    "honeypot": ("HONEYPOT", "Do not write here", "Anyone who does is kicked automatically.",
+                 RED),
+}
+SETS = {"server": SERVER, "dm": DM}
 
 
 def font(name: str, size: int) -> ImageFont.FreeTypeFont:
@@ -45,7 +61,9 @@ def gradient(accent: tuple[int, int, int]) -> Image.Image:
     return img
 
 
-def make(name: str, eyebrow: str, title: str, sub: str, accent: tuple[int, int, int]) -> None:
+def make(
+    path: Path, eyebrow: str, title: str, sub: str, accent: tuple[int, int, int],
+) -> None:
     img = gradient(accent)
     d = ImageDraw.Draw(img)
 
@@ -67,11 +85,13 @@ def make(name: str, eyebrow: str, title: str, sub: str, accent: tuple[int, int, 
         a = max(0.0, 1 - i / W)
         d.line((i, H - 4, i, H), fill=tuple(int(BG_TOP[c] + (accent[c] - BG_TOP[c]) * a) for c in range(3)))
 
-    OUT.mkdir(parents=True, exist_ok=True)
-    img.save(OUT / f"{name}.png", optimize=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    img.save(path, optimize=True)
 
 
 if __name__ == "__main__":
-    for key, (eb, ti, su, ac) in BANNERS.items():
-        make(key, eb, ti, su, ac)
-        print("wrote", OUT / f"{key}.png")
+    for folder in sys.argv[1:] or SETS:
+        for key, banner in SETS[folder].items():
+            target = BRAND / folder / f"{key}.png"
+            make(target, *banner)
+            print("wrote", target)

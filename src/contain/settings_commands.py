@@ -7,7 +7,8 @@ from dataclasses import replace
 import discord
 from discord import app_commands
 
-from contain.responder import Actions, notify_owner, span
+from contain.messages import reply, span
+from contain.responder import Actions, notify_owner
 from contain.settings import LIMITS, GuildSettings
 from contain.store import Store
 
@@ -104,7 +105,7 @@ def build_settings_group(
         guild, user = interaction.guild, interaction.user
         before = store.settings(guild.id)
         text = change_settings(store, guild, user, retention_days=retention_days, **changes)
-        await interaction.response.send_message(text, ephemeral=True)
+        await interaction.response.send_message(embed=reply(text), ephemeral=True)
         if actions and store.settings(guild.id) != before:
             await notify_owner(actions, guild.id, user.id, "changed my settings")
 

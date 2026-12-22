@@ -1,7 +1,11 @@
 import asyncio
+from types import SimpleNamespace as NS
+
+import discord
 
 from contain.bot import handle_message
 from contain.detector import SpamDetector
+from contain.messages import HONEYPOT_NOTICE, Message
 from contain.store import Store
 from tests.test_responder import FakeActions
 
@@ -73,7 +77,6 @@ def test_scam_link_short_message_still_caught():
 
 def test_audit_entries_are_filtered_to_the_target_and_named():
     import datetime as dt
-    from types import SimpleNamespace as NS
 
     from contain.bot import audit_events
 
@@ -127,7 +130,6 @@ def test_only_the_message_content_intent_is_privileged():
 
 def test_audit_entry_whose_target_cannot_be_resolved_is_skipped():
     import datetime as dt
-    from types import SimpleNamespace as NS
 
     from contain.bot import audit_events
 
@@ -146,9 +148,13 @@ def test_audit_entry_whose_target_cannot_be_resolved_is_skipped():
 class FakeChannel:
     def __init__(self, cid, name):
         self.id, self.name, self.sent, self.deleted = cid, name, [], False
+        self.guild = NS(me="me")
 
-    async def send(self, text):
-        self.sent.append(text)
+    def permissions_for(self, who):
+        return discord.Permissions.all()
+
+    async def send(self, text, *, embed=None, allowed_mentions=None):
+        self.sent.append(Message(text, embed))
 
     async def delete(self, *, reason=None):
         self.deleted = True
@@ -170,7 +176,7 @@ class FakeGuild:
 
 
 def test_honeypot_set_creates_the_channel_and_posts_the_notice():
-    from contain.bot import HONEYPOT_NOTICE, create_honeypot
+    from contain.bot import create_honeypot
 
     g, store = FakeGuild(), Store(":memory:")
     ch = asyncio.run(create_honeypot(g, store, name="honeypot"))
@@ -209,8 +215,6 @@ def test_honeypot_off_when_channel_was_already_deleted():
 
 
 def test_bot_shows_a_watching_status():
-    import discord
-
     from contain.bot import build_presence
 
     a = build_presence()
@@ -218,7 +222,6 @@ def test_bot_shows_a_watching_status():
 
 
 def test_server_name_comes_from_the_guild_cache():
-    from types import SimpleNamespace as NS
 
     from contain.bot import DiscordActions
 

@@ -49,7 +49,7 @@ def test_the_third_kick_within_the_window_bans():
     happen(store, a, entry(eid=3, at=2 * HOUR))
     assert names(a) == ["ban", "dm", "alert"] and a.calls[0] == ("ban", 9, 1)
     assert "3 kicks within 24 hours" in a.calls[1][2] and "Support**" in a.calls[1][2]
-    assert "<@1>" in a.calls[2][2] and "repeat-kick-ban" in a.calls[2][2]
+    assert "<@1>" in a.calls[2][2] and "Banned them" in a.calls[2][2]
 
 
 def test_it_is_off_by_default_and_then_stores_nothing():
@@ -117,7 +117,8 @@ def test_a_failed_ban_is_not_announced_to_the_member():
 def test_an_undelivered_dm_does_not_look_like_a_failed_ban():
     store, a = server(), FakeActions(fail={"dm"})
     happen(store, a, *kicks(0, 1, 2))
-    assert "repeat-kick-ban" in a.calls[-1][2] and "DM" in a.calls[-1][2]
+    did, did_not = a.calls[-1][2].split("What I couldn't do")
+    assert "Banned them" in did and "DM" in did_not and "Ban Members" not in did
 
 
 # --- the honeypot, when its kick would be the last one ---
@@ -135,6 +136,7 @@ def test_the_honeypot_bans_when_its_kick_would_reach_the_limit():
     trap(store, a)
     assert names(a) == ["delete", "dm", "ban", "alert"]
     assert "This is not a ban" not in a.calls[1][2] and "3 kicks" in a.calls[1][2]
+    assert a.invites == [], "no way back in for someone who is banned"
     assert store.list_incidents(9)[0]["action"] == "honeypot-ban"
     assert store.count_kicks(9, 1, since=0) == 0
 
@@ -155,7 +157,7 @@ def test_the_honeypot_kicks_if_the_ban_fails():
     happen(store, a, *kicks(0, 1))
     trap(store, a)
     assert names(a) == ["delete", "dm", "ban", "kick", "alert"]
-    assert "ban" in a.calls[-1][2].split("Failed steps:")[1]
+    assert "Ban them" in a.calls[-1][2].split("What I couldn't do")[1]
 
 
 # --- storage and settings ---

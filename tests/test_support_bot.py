@@ -1,8 +1,12 @@
+import asyncio
 from types import SimpleNamespace
 
 import discord
+import pytest
 
 from contain_support.bot import (
+    NOT_A_TICKET,
+    STAFF_ONLY,
     build_client,
     build_intents,
     build_presence,
@@ -55,3 +59,29 @@ def test_client_registers_the_ticket_commands():
     assert names == {"ticket"}
     group = client.tree.get_command("ticket")
     assert {c.name for c in group.commands} == {"panel", "close", "claim", "add", "remove"}
+
+
+@pytest.mark.parametrize(("command", "args", "staff", "answer"), [
+    ("claim", (), False, STAFF_ONLY),
+    ("claim", (), True, NOT_A_TICKET),
+    ("add", (member(id=9),), False, STAFF_ONLY),
+    ("add", (member(id=9),), True, NOT_A_TICKET),
+    ("remove", (member(id=9),), False, STAFF_ONLY),
+    ("remove", (member(id=9),), True, NOT_A_TICKET),
+    ("close", (), True, NOT_A_TICKET),
+    ("panel", (), True, "Post the panel in a normal text channel."),
+])
+def test_command_answers_are_private_embeds(command, args, staff, answer):
+    sent = []
+
+    async def send_message(**kw):
+        sent.append(kw)
+
+    config = SupportConfig(token="t", staff_role_ids=(5,), log_channel_id=None, retention_days=30)
+    group = build_client(config, db_path=":memory:").tree.get_command("ticket")
+    interaction = SimpleNamespace(
+        user=member(roles=(5,) if staff else ()), channel=SimpleNamespace(id=77),
+        response=SimpleNamespace(send_message=send_message))
+    asyncio.run(group.get_command(command).callback(interaction, *args))
+    [kw] = sent
+    assert kw["ephemeral"] is True and kw["embed"].description == answer

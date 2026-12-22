@@ -25,6 +25,11 @@ happened afterwards.
 - `/settings moderators` (off by default) covers hacked moderator accounts. See
   [When a moderator's account is hacked](#when-a-moderators-account-is-hacked).
 - `/honeypot set` (admins only): Contain creates a `#honeypot` channel with a big notice, and anyone who writes in it is kicked after a DM explaining why. Moderators and bots are exempt. `/honeypot off` deletes the channel. Needs the Kick Members and Manage Channels permissions.
+- If one of Contain's own roles has Create Invite, that DM also has an invite to your server
+  that works once and expires after 7 days, for members who wrote there by mistake. Create
+  Invite from `@everyone` doesn't count, so taking it off Contain's role stops the invites.
+  A hacked account gets the invite too; turn on `/settings kicks` (off by default) to ban it
+  if it keeps coming back. A ban DM never has one.
 
 **Settings per server**
 - `/settings show` lists the current values. `/settings detection`, `alerts`,
@@ -125,7 +130,9 @@ Docker volume. To run only one, name it: `docker compose up -d contain`.
 You need a bot application from the Discord Developer Portal. Contain does not
 need the Administrator permission; grant only what each feature uses. Bans after
 repeated kicks need View Audit Log and Ban Members. The moderator lock needs View
-Audit Log, Manage Roles and Moderate Members.
+Audit Log, Manage Roles and Moderate Members. Without Embed Links, Contain posts its
+alerts and the honeypot notice as plain text. The pictures in its messages load from
+this repository on GitHub.
 
 ## Support and updates
 

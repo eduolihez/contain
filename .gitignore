@@ -10,3 +10,9 @@ __pycache__/
 data/
 *.db
 *.sqlite3
+
+# Web panel
+node_modules/
+.wrangler/
+.dev.vars
+.superpowers/

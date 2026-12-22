@@ -1,0 +1,14 @@
+{
+  "limits": {
+    "spam_channels": [2, 10],
+    "spam_window_seconds": [10, 600],
+    "timeout_minutes": [1, 40320],
+    "kick_limit": [2, 10],
+    "kick_window_minutes": [10, 43200],
+    "mod_action_limit": [2, 10],
+    "mod_window_seconds": [10, 600]
+  },
+  "switches": ["kick_ban", "mod_watch"],
+  "owner": ["mod_action_limit", "mod_watch", "mod_window_seconds"],
+  "watched": ["spam_channels", "spam_window_seconds", "timeout_minutes"]
+}

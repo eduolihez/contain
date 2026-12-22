@@ -42,6 +42,17 @@ happened afterwards.
 **Forensics for moderators**
 - `/incident member:@user` (moderators only, reply visible only to you) builds a timeline from the audit log and Contain's own incident log. It needs the View Audit Log permission and reads the audit log live; nothing from it is stored.
 
+## Web panel
+
+The same settings can be changed at `eduolihez.com/app/contain` after logging in
+with Discord. The panel is in the code but not online yet.
+
+It lists the servers you own or administer that Contain is in, and follows the
+`/settings` rules about what only the owner can change. A saved change reaches the
+bot within 30 seconds, the bot checks again that you are still an administrator,
+and the server owner gets a DM about it, including when the change is their own.
+To run your own copy, see [dashboard/README.md](dashboard/README.md).
+
 ## Contain Support
 
 A second, separate bot for the support server. Members pick a category in the
@@ -112,6 +123,12 @@ after 30 days by default (`RETENTION_DAYS`):
   gives back. After 30 days it can no longer return them.
 
 Each server's settings stay until you change them.
+
+The web panel keeps a copy of each server's settings, its name, its owner's ID and
+the names of the channels Contain can write in, until the bot leaves. It keeps
+saved changes, with the ID of who made them, for 30 days. A login is kept for an
+hour: your user ID, your username and the IDs of the servers you administer. The
+panel stores no Discord token.
 
 Contain Support builds each ticket's HTML copy and downloads its files in
 memory, and never writes either to disk. Both end up only in your ticket log

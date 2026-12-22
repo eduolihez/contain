@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "contain-panel",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "eduolihez.com/app/contain", "zone_name": "eduolihez.com" },
+    { "pattern": "eduolihez.com/app/contain/*", "zone_name": "eduolihez.com" }
+  ],
+  "vars": {
+    "PUBLIC_URL": "https://eduolihez.com/app/contain",
+    // Public application id from the Developer Portal; filled in at deploy time.
+    "DISCORD_CLIENT_ID": ""
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "contain-panel",
+      // Replaced with the real id from `wrangler d1 create` at deploy time.
+      "database_id": "00000000-0000-0000-0000-000000000000"
+    }
+  ],
+  "ratelimits": [
+    { "name": "LOGIN_LIMIT", "namespace_id": "1001", "simple": { "limit": 20, "period": 60 } }
+  ],
+  "triggers": { "crons": ["17 4 * * *"] },
+  "observability": { "enabled": true }
+}

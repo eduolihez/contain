@@ -55,6 +55,17 @@ CREATE TABLE IF NOT EXISTS saved_roles (
 )
 """
 
+# Answers to changes asked in the web panel, so a change is never applied twice.
+_PANEL_RESULTS = """
+CREATE TABLE IF NOT EXISTS panel_results (
+    change_id INTEGER PRIMARY KEY,
+    request TEXT NOT NULL,
+    status TEXT NOT NULL,
+    text TEXT NOT NULL,
+    created_at REAL NOT NULL
+)
+"""
+
 MERGE_SECONDS = 24 * 60 * 60
 
 
@@ -72,6 +83,7 @@ class Store:
         self._db.execute(_SETTINGS)
         self._db.execute(_KICKS)
         self._db.execute(_SAVED_ROLES)
+        self._db.execute(_PANEL_RESULTS)
         self._db.commit()
 
     def columns(self) -> list[str]:
@@ -94,7 +106,7 @@ class Store:
         oldest = (now - retention_days * 86400.0,)
         removed = sum(
             self._db.execute(f"DELETE FROM {table} WHERE created_at < ?", oldest).rowcount
-            for table in ("incidents", "kicks", "saved_roles")
+            for table in ("incidents", "kicks", "saved_roles", "panel_results")
         )
         self._db.commit()
         return removed
@@ -170,6 +182,21 @@ class Store:
         else:
             self._db.execute(
                 "DELETE FROM saved_roles WHERE guild_id = ? AND user_id = ?", who)
+        self._db.commit()
+
+    def change_result(self, change_id: int, request: str) -> tuple[str, str] | None:
+        """(status, text) already given to this exact request, or None."""
+        row = self._db.execute(
+            "SELECT status, text FROM panel_results WHERE change_id = ? AND request = ?",
+            (change_id, request)).fetchone()
+        return (row["status"], row["text"]) if row else None
+
+    def save_change_result(
+        self, change_id: int, request: str, status: str, text: str, *, now: float,
+    ) -> None:
+        self._db.execute(
+            "INSERT OR REPLACE INTO panel_results (change_id, request, status, text, created_at)"
+            " VALUES (?, ?, ?, ?, ?)", (change_id, request, status, text, now))
         self._db.commit()
 
     def account_lock(self, guild_id: int, user_id: int) -> asyncio.Lock:

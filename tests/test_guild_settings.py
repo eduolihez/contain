@@ -12,6 +12,8 @@ from contain.messages import Message, reply, scam_dm, span
 from contain.responder import respond
 from contain.settings import GuildSettings
 from contain.settings_commands import (
+    OWNER_ONLY,
+    apply_settings,
     build_settings_group,
     can_configure,
     change_settings,
@@ -226,3 +228,20 @@ def test_the_settings_command_builds_with_the_limits_discord_will_enforce():
     assert {c.name for c in group.commands} >= {"show", "detection", "alerts"}
     limits = {p.name: (p.min_value, p.max_value) for p in group.get_command("detection").parameters}
     assert limits == {"channels": (2, 10), "seconds": (10, 600), "timeout_minutes": (1, 40320)}
+
+
+def test_apply_settings_reports_refusal():
+    store = Store(":memory:")
+    admin = NS(id=2, guild_permissions=discord.Permissions(administrator=True))
+    guild = NS(id=1, owner_id=9, me=NS(guild_permissions=discord.Permissions.all()))
+    assert apply_settings(store, guild, admin, mod_watch=True) == (False, OWNER_ONLY)
+    assert store.settings(1) == GuildSettings()
+
+
+def test_apply_settings_reports_success():
+    store = Store(":memory:")
+    owner = NS(id=9, guild_permissions=discord.Permissions.none())
+    guild = NS(id=1, owner_id=9, me=NS(guild_permissions=discord.Permissions.all()))
+    ok, text = apply_settings(store, guild, owner, spam_channels=4)
+    assert ok and "4 channels" in text
+    assert store.settings(1).spam_channels == 4

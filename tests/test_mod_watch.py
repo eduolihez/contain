@@ -480,7 +480,7 @@ def test_the_owner_hears_when_someone_else_moves_the_honeypot(sub, tmp_path, mon
     monkeypatch.setattr(DiscordActions, "dm", dm)
     monkeypatch.setattr(DiscordActions, "owner_id", lambda self, gid: OWNER)
     monkeypatch.setattr(DiscordActions, "server_name", lambda self, gid: "S")
-    client = bot.build_client(NS(mod_log_channel_id=None, retention_days=30))
+    client = bot.build_client(NS(mod_log_channel_id=None, retention_days=30, panel_url=None))
     command = client._connection._command_tree.get_command("honeypot").get_command(sub)
     interaction = NS(guild=NS(id=GUILD), user=user(7, admin=True),
                      response=NS(defer=nothing), followup=NS(send=nothing))

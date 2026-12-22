@@ -80,7 +80,9 @@ POSTS: tuple[Post, ...] = (
             (
                 "What data does it keep?",
                 (
-                    "Hashes and metadata such as IDs and timestamps, for 30 days. "
+                    "Hashes and metadata such as IDs and timestamps, for 30 days. That includes "
+                    "who was kicked and when, if the server bans after repeated kicks, and the "
+                    "roles removed from a moderator whose account looked hacked. "
                     "It does not store the text of your messages."
                 ),
             ),
@@ -102,6 +104,15 @@ POSTS: tuple[Post, ...] = (
                     "team keeps a copy of the conversation and its files in a staff-only log, "
                     "and the thread is deleted (or archived if the copy is incomplete). "
                     "The bot keeps only the ticket number and dates, for 30 days."
+                ),
+            ),
+            (
+                "What if a moderator's account is hacked?",
+                (
+                    "The server owner can turn on a lock for moderators. If a moderator's account "
+                    "posts spam or a scam link, or makes several bans, kicks or deletions within "
+                    "a minute, Contain removes its roles, times it out and tells the owner. "
+                    "`/restore` gives the roles back later. It can't act on the server owner."
                 ),
             ),
             (

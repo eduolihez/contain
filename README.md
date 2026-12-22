@@ -8,16 +8,27 @@ Incident response for Discord servers. Contain acts when an account is
 compromised or a scam wave hits, and gives moderators a timeline of what
 happened afterwards.
 
-> **Status:** early development. Compromised-account response is in the code but
-> has not run on a live server yet. Everything else below is planned.
+> **Status:** early development, and not open for invites yet. We have tested the
+> response to a spamming account on our own support server. Bans after repeated
+> kicks and the moderator lock are in the code but have not run on a live server.
 
-## Planned features
+## Features
 
 **Automatic response**
-- Detect a compromised account (sudden spam of the same link across channels)
-  and time it out, strip its roles, and alert moderators.
-- Detect scam waves and contain them before they spread.
+- When an account posts the same message across several channels, or a link to a
+  known scam site, Contain times it out, deletes the messages, sends the person
+  recovery steps by DM and alerts your moderators.
+- `/settings kicks` (off by default) bans an account that is kicked several times
+  in a short period: 3 kicks within 24 hours unless you change it. Kicks by your
+  moderators and by the honeypot both count.
+- `/settings moderators` (off by default) covers hacked moderator accounts. See
+  [When a moderator's account is hacked](#when-a-moderators-account-is-hacked).
 - `/honeypot set` (admins only): Contain creates a `#honeypot` channel with a big notice, and anyone who writes in it is kicked after a DM explaining why. Moderators and bots are exempt. `/honeypot off` deletes the channel. Needs the Kick Members and Manage Channels permissions.
+
+**Settings per server**
+- `/settings show` lists the current values. `/settings detection`, `alerts`,
+  `kicks` and `moderators` change them. Administrators can use all of them except
+  `moderators`, which only the server owner can change.
 
 **Forensics for moderators**
 - `/incident member:@user` (moderators only, reply visible only to you) builds a timeline from the audit log and Contain's own incident log. It needs the View Audit Log permission and reads the audit log live; nothing from it is stored.
@@ -41,14 +52,46 @@ locks and archives the thread instead.
 
 ## How detection works
 
-If one member posts the same message in 3 or more channels within 60 seconds, Contain times them out for an hour, deletes the copies, DMs them recovery steps and alerts your moderators. Bots, webhooks and members who can moderate are never touched.
+If one member posts the same message in 3 or more channels within 60 seconds, Contain times them out for an hour, deletes the copies, DMs them recovery steps and alerts your moderators. You can change all three numbers with `/settings detection`. Contain ignores bots and webhooks. It also ignores members who can moderate, unless the server owner turns on `/settings moderators`.
 
 To compare messages, Contain needs the Message Content intent. It hashes each message in memory and keeps only the hash and metadata of confirmed incidents, never the text.
 
+## When a moderator's account is hacked
+
+With `/settings moderators` on, Contain locks a moderator's account if it posts
+the same message across channels, posts a known scam link, or makes 3 bans, kicks
+or deletions of channels or roles within 60 seconds. Both numbers can be changed.
+
+1. It saves the account's roles and removes every role it can.
+2. It times the account out and deletes the messages, if there were any.
+3. It tells the moderator by DM what it did and how to recover the account.
+4. It posts an alert, and also sends it to the server owner by DM.
+
+Once the account is safe, `/restore member:@user` gives the roles back and ends
+the timeout. The owner and administrators can use it, but never on themselves,
+and administrators can only return roles below their own.
+
+What it can't do:
+
+- Contain can only remove roles below its own, so put its role above your
+  moderators' roles. The alert names any powerful role it had to leave.
+- Discord doesn't let a bot touch the server owner. If the owner's account looks
+  hacked, Contain deletes the messages and sends the alert, nothing more.
+- It doesn't undo bans or bring back deleted channels, and it doesn't watch what
+  other bots do.
+
 ## Privacy
 
-Contain stores hashes and metadata only, never message content, and purges
-incident data after 30 days by default (`RETENTION_DAYS`).
+Contain stores hashes and metadata only, never message content. It deletes these
+after 30 days by default (`RETENTION_DAYS`):
+
+- Incidents: user, channel and message IDs, a hash and the time.
+- Kicks, only while `/settings kicks` is on: who was kicked and when. Turning it
+  off deletes them.
+- The role IDs removed from a locked moderator. `/restore` deletes the ones it
+  gives back. After 30 days it can no longer return them.
+
+Each server's settings stay until you change them.
 
 Contain Support builds each ticket's HTML copy and downloads its files in
 memory, and never writes either to disk. Both end up only in your ticket log
@@ -63,7 +106,9 @@ docker run --env-file .env contain
 ```
 
 You need a bot application from the Discord Developer Portal. Contain does not
-need the Administrator permission; grant only what each feature uses.
+need the Administrator permission; grant only what each feature uses. Bans after
+repeated kicks need View Audit Log and Ban Members. The moderator lock needs View
+Audit Log, Manage Roles and Moderate Members.
 
 ## Support and updates
 

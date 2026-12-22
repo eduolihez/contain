@@ -17,9 +17,10 @@ BUILDERS = (recovery_dm, scam_dm, honeypot_dm)
 
 
 class FakeActions:
-    def __init__(self, fail=()):
+    def __init__(self, fail=(), *, bannable=True, bots=()):
         self.fail = set(fail)
         self.calls = []
+        self.bannable, self.bots = bannable, bots
 
     async def _do(self, name, *args):
         self.calls.append((name, *args))
@@ -43,6 +44,15 @@ class FakeActions:
 
     async def kick(self, guild_id, user_id):
         await self._do("kick", guild_id, user_id)
+
+    async def ban(self, guild_id, user_id, reason):
+        await self._do("ban", guild_id, user_id)
+
+    async def can_ban(self, guild_id, user_id):
+        return self.bannable
+
+    async def is_bot(self, user_id):
+        return user_id in self.bots
 
 
 def run(actions, store=None):

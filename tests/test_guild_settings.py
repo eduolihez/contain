@@ -3,6 +3,7 @@
 import asyncio
 from types import SimpleNamespace as NS
 
+import discord
 import pytest
 
 from contain.bot import DiscordActions, handle_message
@@ -173,11 +174,15 @@ def test_the_longest_timeout_stays_under_discords_limit():
 
 # --- /settings ---
 
+def everything():
+    return NS(guild_permissions=discord.Permissions.all())
+
+
 def person(uid=5, *, admin=False):
     return NS(id=uid, guild_permissions=NS(administrator=admin))
 
 
-GUILD = NS(id=1, owner_id=42)
+GUILD = NS(id=1, owner_id=42, me=everything())
 
 
 def test_only_the_owner_and_admins_can_configure():
@@ -210,6 +215,6 @@ def test_describe_lists_every_value():
 def test_the_settings_command_builds_with_the_limits_discord_will_enforce():
     group = build_settings_group(Store(":memory:"))
     assert group.guild_only and group.default_permissions.administrator
-    assert {c.name for c in group.commands} == {"show", "detection", "alerts"}
+    assert {c.name for c in group.commands} >= {"show", "detection", "alerts"}
     limits = {p.name: (p.min_value, p.max_value) for p in group.get_command("detection").parameters}
     assert limits == {"channels": (2, 10), "seconds": (10, 600), "timeout_minutes": (1, 40320)}

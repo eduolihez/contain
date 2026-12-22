@@ -11,6 +11,7 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 
+from contain.auditwatch import handle_audit_entry
 from contain.config import Config
 from contain.detector import Hit, SpamDetector
 from contain.fingerprint import fingerprint
@@ -61,7 +62,8 @@ async def handle_honeypot(
     if store.honeypot_channel(guild_id) != channel_id:
         return False
     await respond_honeypot(guild_id, user_id, channel_id, message_id,
-                           actions=actions, store=store, now=now)
+                           actions=actions, store=store, now=now,
+                           settings=store.settings(guild_id))
     return True
 
 
@@ -153,6 +155,30 @@ class DiscordActions:
         if member is None:
             raise LookupError("member not found")
         await member.kick(reason="Contain: wrote in the honeypot channel")
+
+    async def ban(self, guild_id: int, user_id: int, reason: str) -> None:
+        """Ban by ID: the account may already be out of the server."""
+        guild = self.client.get_guild(guild_id)
+        if guild is None:
+            raise LookupError("server not found")
+        await guild.ban(discord.Object(user_id), reason=reason, delete_message_seconds=0)
+
+    async def can_ban(self, guild_id: int, user_id: int) -> bool:
+        guild = self.client.get_guild(guild_id)
+        if guild is None or user_id == guild.owner_id:
+            return False
+        try:
+            member = guild.get_member(user_id) or await guild.fetch_member(user_id)
+        except discord.HTTPException:
+            return False
+        return guild.me.guild_permissions.ban_members and member.top_role < guild.me.top_role
+
+    async def is_bot(self, user_id: int) -> bool:
+        try:
+            user = self.client.get_user(user_id) or await self.client.fetch_user(user_id)
+        except discord.HTTPException:
+            return False
+        return user.bot
 
     async def delete_message(self, channel_id: int, message_id: int) -> None:
         channel = self.client.get_channel(channel_id)
@@ -256,7 +282,7 @@ def build_client(config: Config) -> discord.Client:
         await interaction.followup.send(text, ephemeral=True)
 
     tree.add_command(honeypot)
-    tree.add_command(build_settings_group(store))
+    tree.add_command(build_settings_group(store, config.retention_days))
 
     @client.event
     async def on_ready() -> None:
@@ -264,6 +290,10 @@ def build_client(config: Config) -> discord.Client:
         await tree.sync()
         if not purge.is_running():
             purge.start()
+
+    @client.event
+    async def on_audit_log_entry_create(entry: discord.AuditLogEntry) -> None:
+        await handle_audit_entry(entry, store=store, actions=actions, bot_id=client.user.id)
 
     @client.event
     async def on_message(message: discord.Message) -> None:

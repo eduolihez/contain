@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-INVITE_PERMISSIONS = 1099511721106
+INVITE_PERMISSIONS = 1099511721110
 
 
 def invite_url(client_id: int) -> str:

@@ -12,7 +12,10 @@ LIMITS = {
     "spam_channels": (2, 10),
     "spam_window_seconds": (10, 600),
     "timeout_minutes": (1, 28 * 24 * 60),
+    "kick_limit": (2, 10),
+    "kick_window_minutes": (10, 30 * 24 * 60),
 }
+SWITCHES = ("kick_ban",)
 
 
 @dataclass(frozen=True)
@@ -21,6 +24,9 @@ class GuildSettings:
     spam_window_seconds: int = 60
     timeout_minutes: int = 60
     mod_log_channel_id: int | None = None
+    kick_ban: bool = False  # ban an account that gets kicked kick_limit times in the window
+    kick_limit: int = 3
+    kick_window_minutes: int = 24 * 60
 
     def __post_init__(self) -> None:
         for name, (low, high) in LIMITS.items():
@@ -28,6 +34,9 @@ class GuildSettings:
             if type(value) is not int or not low <= value <= high:  # bool is an int: refuse it
                 label = name.replace("_", " ")
                 raise ValueError(f"{label} must be a whole number from {low} to {high}")
+        for name in SWITCHES:
+            if type(getattr(self, name)) is not bool:
+                raise ValueError(f"{name.replace('_', ' ')} must be on or off")
         channel = self.mod_log_channel_id
         if channel is not None and (type(channel) is not int or channel <= 0):
             raise ValueError("mod log channel id must be a channel ID")

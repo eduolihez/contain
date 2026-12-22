@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 LABELS = {"contain": "Contain", "audit": "Audit log"}
 MAX_CHARS = 4000
+OTHER_INCIDENTS = {"repeat-kicks": "Too many kicks"}  # by fingerprint; the rest are messages
 
 
 @dataclass(frozen=True)
@@ -21,8 +22,10 @@ def incident_events(incidents: list[dict], *, user_id: int) -> list[Event]:
         if row["user_id"] != user_id:
             continue
         n = len([c for c in str(row["channel_ids"]).split(",") if c])
-        events.append(Event(row["created_at"], "contain",
-                            f"Compromised-account response ({row['action']}), {n} channels"))
+        text = f"Compromised-account response ({row['action']}), {n} channels"
+        if row["fingerprint"] in OTHER_INCIDENTS:
+            text = f"{OTHER_INCIDENTS[row['fingerprint']]} ({row['action']})"
+        events.append(Event(row["created_at"], "contain", text))
     return events
 
 

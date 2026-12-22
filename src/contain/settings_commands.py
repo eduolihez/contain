@@ -55,11 +55,15 @@ def describe(settings: GuildSettings) -> str:
     ))
 
 
-def missing_permissions(settings: GuildSettings, mine: discord.Permissions) -> str:
+def missing_names(settings: GuildSettings, mine: discord.Permissions) -> list[str]:
     needed = {"view_audit_log", "ban_members"} if settings.kick_ban else set()
     if settings.mod_watch:
         needed |= {"view_audit_log", "manage_roles", "moderate_members"}
-    missing = [n.replace("_", " ").title() for n in sorted(needed) if not getattr(mine, n)]
+    return [n.replace("_", " ").title() for n in sorted(needed) if not getattr(mine, n)]
+
+
+def missing_permissions(settings: GuildSettings, mine: discord.Permissions) -> str:
+    missing = missing_names(settings, mine)
     if not missing:
         return ""
     return (f"\n\nThis won't work yet: I'm missing {', '.join(missing)}. "

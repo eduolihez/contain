@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
+from weakref import WeakValueDictionary
 
 from contain.detector import Hit
 from contain.settings import GuildSettings
@@ -53,9 +55,14 @@ CREATE TABLE IF NOT EXISTS saved_roles (
 )
 """
 
+MERGE_SECONDS = 24 * 60 * 60
+
 
 class Store:
     def __init__(self, path: str) -> None:
+        # In memory only. One moderator account is locked or restored at a time.
+        self.locked_at: dict[tuple[int, int], float] = {}
+        self._account_locks: WeakValueDictionary = WeakValueDictionary()
         self._db = sqlite3.connect(path)
         self._db.row_factory = sqlite3.Row
         self._db.execute(_SCHEMA)
@@ -137,8 +144,14 @@ class Store:
     def save_roles(
         self, guild_id: int, user_id: int, role_ids: tuple[int, ...], *, now: float,
     ) -> None:
-        """Add to what is saved: a second lock must not lose the roles of the first one."""
-        merged = dict.fromkeys((*self.saved_roles(guild_id, user_id), *role_ids))
+        """Add to what was saved today: a second lock must not lose the roles of the first one.
+        Anything older is replaced, so /restore never brings back roles taken away since."""
+        row = self._db.execute(
+            "SELECT created_at FROM saved_roles WHERE guild_id = ? AND user_id = ?",
+            (guild_id, user_id)).fetchone()
+        recent = row is not None and now - row[0] <= MERGE_SECONDS
+        old = self.saved_roles(guild_id, user_id) if recent else ()
+        merged = dict.fromkeys((*old, *role_ids))
         self._db.execute(
             "INSERT OR REPLACE INTO saved_roles (guild_id, user_id, role_ids, created_at)"
             " VALUES (?, ?, ?, ?)", (guild_id, user_id, json.dumps(list(merged)), now),
@@ -156,6 +169,9 @@ class Store:
             self._db.execute(
                 "DELETE FROM saved_roles WHERE guild_id = ? AND user_id = ?", who)
         self._db.commit()
+
+    def account_lock(self, guild_id: int, user_id: int) -> asyncio.Lock:
+        return self._account_locks.setdefault((guild_id, user_id), asyncio.Lock())
 
     def forget_kicks(self, guild_id: int, user_id: int) -> None:
         self._db.execute(

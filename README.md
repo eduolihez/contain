@@ -28,7 +28,10 @@ happened afterwards.
 **Settings per server**
 - `/settings show` lists the current values. `/settings detection`, `alerts`,
   `kicks` and `moderators` change them. Administrators can use all of them except
-  `moderators`, which only the server owner can change.
+  `moderators`, which only the server owner can change. While the moderator lock
+  is on, only the owner can change `detection` too.
+- When someone other than the owner changes settings, turns the honeypot on or
+  off, or uses `/restore`, Contain tells the owner by DM.
 
 **Forensics for moderators**
 - `/incident member:@user` (moderators only, reply visible only to you) builds a timeline from the audit log and Contain's own incident log. It needs the View Audit Log permission and reads the audit log live; nothing from it is stored.
@@ -61,6 +64,13 @@ To compare messages, Contain needs the Message Content intent. It hashes each me
 With `/settings moderators` on, Contain locks a moderator's account if it posts
 the same message across channels, posts a known scam link, or makes 3 bans, kicks
 or deletions of channels or roles within 60 seconds. Both numbers can be changed.
+Members removed by a prune count one each. Anyone who can kick, ban, time out,
+delete messages or manage the server, its channels, roles or webhooks counts as a
+moderator here.
+
+It can't tell a hacked account from a busy one. Banning 3 raiders in a minute,
+posting one announcement in 3 channels or quoting a scam link will lock a
+moderator. `/restore` undoes it.
 
 1. It saves the account's roles and removes every role it can.
 2. It times the account out and deletes the messages, if there were any.
@@ -69,23 +79,27 @@ or deletions of channels or roles within 60 seconds. Both numbers can be changed
 
 Once the account is safe, `/restore member:@user` gives the roles back and ends
 the timeout. The owner and administrators can use it, but never on themselves,
-and administrators can only return roles below their own.
+and administrators can only return roles below their own. If an account is
+locked twice within 24 hours, it returns the roles from both.
 
 What it can't do:
 
 - Contain can only remove roles below its own, so put its role above your
-  moderators' roles. The alert names any powerful role it had to leave.
+  moderators' roles. The alert names any powerful role it had to leave, and any
+  dangerous permission that @everyone has.
 - Discord doesn't let a bot touch the server owner. If the owner's account looks
   hacked, Contain deletes the messages and sends the alert, nothing more.
-- It doesn't undo bans or bring back deleted channels, and it doesn't watch what
-  other bots do.
+- It doesn't undo bans or bring back deleted channels.
+- It doesn't watch what other bots do, webhooks, changes to permissions or
+  channel overwrites, or bots being added. Someone who spreads bans or deletions
+  out over more than the time window stays under the limit.
 
 ## Privacy
 
 Contain stores hashes and metadata only, never message content. It deletes these
 after 30 days by default (`RETENTION_DAYS`):
 
-- Incidents: user, channel and message IDs, a hash and the time.
+- Incidents: user and channel IDs, a hash, what Contain did and the time.
 - Kicks, only while `/settings kicks` is on: who was kicked and when. Turning it
   off deletes them.
 - The role IDs removed from a locked moderator. `/restore` deletes the ones it

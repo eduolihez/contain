@@ -26,6 +26,12 @@ class SpamDetector:
     def __len__(self) -> int:
         return len(self._seen)
 
+    def forget(self, guild_id: int, user_id: int, fingerprint: str) -> None:
+        """Start counting from nothing again, ending any silence after a hit."""
+        key = (guild_id, user_id, fingerprint)
+        self._seen.pop(key, None)
+        self._silenced.pop(key, None)
+
     def _prune(self, now: float) -> None:
         for key in list(self._seen):
             kept = [e for e in self._seen[key] if now <= e[0]]

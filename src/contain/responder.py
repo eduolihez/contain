@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -109,6 +110,7 @@ class Power:
     is_bot: bool = False
     removable: tuple[int, ...] = ()  # role IDs
     kept: tuple[str, ...] = ()  # names of powerful roles Contain cannot remove
+    everyone: tuple[str, ...] = ()  # dangerous permissions of the @everyone role
 
 
 class Actions(Protocol):
@@ -285,10 +287,48 @@ def moderator_dm(server: str | None, what: str, done: list[str], *, roles_remove
     return text
 
 
+async def notify_owner(actions: Actions, guild_id: int, actor_id: int, what: str) -> None:
+    """A hacked administrator could undo the protection quietly, so the owner hears about it."""
+    owner_id = actions.owner_id(guild_id)
+    if owner_id is None or owner_id == actor_id:
+        return
+    text = (f"{_intro(actions.server_name(guild_id))}\n\n<@{actor_id}> {what}. "
+            "If you didn't expect that, check their account.")
+    try:
+        await actions.dm(owner_id, text)
+    except Exception:  # noqa: BLE001 - the change is already made
+        log.warning("could not tell the server owner about a change")
+
+
+# How long more messages from an account that was just locked are only deleted.
+QUIET_SECONDS = 60
+MESSAGE_LIMIT = 2000
+NAMED_ROLES = 5
+
+
+def _role_names(names: tuple[str, ...]) -> str:
+    shown = [_clean(n) for n in names[:NAMED_ROLES]]
+    if len(names) > NAMED_ROLES:
+        shown.append(f"and {len(names) - NAMED_ROLES} more")
+    return ", ".join(shown)
+
+
 async def respond_moderator(
     hit: Hit, *, actions: Actions, store: Store, now: float, settings: GuildSettings,
+    on_unlocked: Callable[[], None] | None = None,
 ) -> str | None:
-    """A moderator's account looks hacked: take its power away first, then tidy up and tell."""
+    """A moderator's account looks hacked: take its power away first, then tidy up and tell.
+    `on_unlocked` is called if the roles or the timeout could not be applied."""
+    async with store.account_lock(hit.guild_id, hit.user_id):
+        return await _lock_moderator(
+            hit, actions=actions, store=store, now=now, settings=settings,
+            on_unlocked=on_unlocked)
+
+
+async def _lock_moderator(
+    hit: Hit, *, actions: Actions, store: Store, now: float, settings: GuildSettings,
+    on_unlocked: Callable[[], None] | None,
+) -> str | None:
     guild_id, user_id = hit.guild_id, hit.user_id
     owner_id, server = actions.owner_id(guild_id), actions.server_name(guild_id)
     is_owner = user_id == owner_id
@@ -313,10 +353,22 @@ async def respond_moderator(
             failed.append("roles")
         if power.is_bot:
             return None
+    last = store.locked_at.get((guild_id, user_id))
+    if (hit.message_ids and last is not None and 0 <= now - last < QUIET_SECONDS
+            and not power.removable and "roles" not in failed):
+        for channel_id, message_id in hit.message_ids:
+            await step("delete", actions.delete_message(channel_id, message_id))
+        return "already-locked"
+    if not is_owner:
         if power.removable:
-            store.save_roles(guild_id, user_id, power.removable, now=now)
-            roles_removed = await step(
-                "roles", actions.remove_roles(guild_id, user_id, power.removable))
+            try:
+                store.save_roles(guild_id, user_id, power.removable, now=now)
+            except Exception:  # noqa: BLE001 - never remove what could not be given back
+                log.warning("could not save a moderator's roles")
+                failed.append("roles")
+            else:
+                roles_removed = await step(
+                    "roles", actions.remove_roles(guild_id, user_id, power.removable))
         # Second, because Discord refuses to time out anyone who is still an administrator.
         timed_out = await step(
             "timeout", actions.timeout(guild_id, user_id, settings.timeout_minutes))
@@ -343,23 +395,32 @@ async def respond_moderator(
         text += " I could not remove their roles. Remove them by hand now."
     if power.kept:
         text += (" They still have these roles, which I can't remove: "
-                 f"{', '.join(map(_clean, power.kept))}.")
+                 f"{_role_names(power.kept)}.")
+    if power.everyone:
+        text += (f" @\u200beveryone also has {', '.join(power.everyone)}, which I can't remove. "
+                 "Take that away in Server Settings > Roles.")
     if failed:
         text += " Failed steps: " + ", ".join(dict.fromkeys(failed)) + "."
     if roles_removed:
         text += " When the account is safe again, /restore gives the roles back."
 
     label = "alert-only" if is_owner else "partial" if failed or power.kept else "mod-lock"
-    store.record_incident(hit, action=label, created_at=now)
+    store.locked_at[(guild_id, user_id)] = now
+    if on_unlocked and {"roles", "timeout"} & set(failed):
+        on_unlocked()
     try:
-        await actions.alert(guild_id, text)
+        store.record_incident(hit, action=label, created_at=now)
+    except Exception:  # noqa: BLE001 - the alert matters more than the record
+        log.warning("could not record the incident")
+    try:
+        await actions.alert(guild_id, text[:MESSAGE_LIMIT])
     except Exception:  # noqa: BLE001
         log.warning("could not post the moderator alert")
     # Always by DM too: whoever has the account may be able to read or delete the alert.
     if owner_id is not None:
         extra = f"\n\nIf it wasn't you:\n{RECOVERY_STEPS}" if is_owner else ""
         try:
-            await actions.dm(owner_id, f"{_intro(server)}\n\n{text}{extra}")
+            await actions.dm(owner_id, f"{_intro(server)}\n\n{text}{extra}"[:MESSAGE_LIMIT])
         except Exception:  # noqa: BLE001
             log.warning("could not send the alert to the server owner")
     return label

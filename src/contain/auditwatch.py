@@ -52,10 +52,24 @@ async def _watch_moderator(
     if not settings.mod_watch:
         return
     # Same sliding window as repeated messages, with audit log entries instead of channels.
-    if watch.observe(
-        guild_id=guild_id, user_id=user_id, channel_id=entry.id, message_id=entry.id,
-        fingerprint="mod-actions", now=at, threshold=settings.mod_action_limit,
-        window=settings.mod_window_seconds,
-    ):
-        hit = Hit(guild_id, user_id, "mod-actions", (), (), reason="mod-actions")
-        await respond_moderator(hit, actions=actions, store=store, now=at, settings=settings)
+    for n in range(_weight(entry, settings.mod_action_limit)):
+        if watch.observe(
+            guild_id=guild_id, user_id=user_id, channel_id=entry.id * 100 + n,
+            message_id=entry.id, fingerprint="mod-actions", now=at,
+            threshold=settings.mod_action_limit, window=settings.mod_window_seconds,
+        ):
+            break
+    else:
+        return
+    hit = Hit(guild_id, user_id, "mod-actions", (), (), reason="mod-actions")
+    await respond_moderator(
+        hit, actions=actions, store=store, now=at, settings=settings,
+        on_unlocked=lambda: watch.forget(guild_id, user_id, "mod-actions"))
+
+
+def _weight(entry, limit: int) -> int:
+    """A prune is one entry that can remove hundreds of members: count each of them."""
+    if entry.action is not Action.member_prune:
+        return 1
+    removed = getattr(getattr(entry, "extra", None), "members_removed", None)
+    return 1 if removed is None else min(removed, limit)

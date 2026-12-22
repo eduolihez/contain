@@ -19,6 +19,7 @@ from contain.responder import (
     Actions,
     Power,
     is_exempt,
+    notify_owner,
     respond,
     respond_honeypot,
     respond_moderator,
@@ -35,14 +36,16 @@ log = logging.getLogger(__name__)
 async def handle_message(
     *, detector: SpamDetector, store: Store, actions: Actions, now: float, guild_id: int,
     channel_id: int, message_id: int, user_id: int, content: str, is_bot: bool,
-    is_webhook: bool, can_moderate: bool,
+    is_webhook: bool, can_moderate: bool, privileged: bool = False,
 ) -> Hit | None:
+    """`privileged` is staff who are not exempt, but are dangerous if their account is taken."""
     if is_bot or is_webhook:
         return None
     settings = store.settings(guild_id)
     if can_moderate and not settings.mod_watch:
         return None
-    answer = respond_moderator if can_moderate else respond
+    watched = settings.mod_watch and (can_moderate or privileged)
+    answer = respond_moderator if watched else respond
     scam = scam_domains_in(content)
     if scam:
         digest = hashlib.sha256(("scam:" + ",".join(scam)).encode()).hexdigest()
@@ -141,6 +144,9 @@ POWERFUL = discord.Permissions(
     manage_guild=True, manage_channels=True, manage_roles=True, manage_webhooks=True,
     manage_messages=True, mention_everyone=True,
 )
+# Without mention_everyone, which Discord gives to @everyone in new servers.
+DANGEROUS = discord.Permissions(
+    POWERFUL.value & ~discord.Permissions(mention_everyone=True).value)
 
 # Discord refuses timeouts over 28 days, and its clock may not match ours.
 LONGEST_TIMEOUT = timedelta(days=28) - timedelta(minutes=1)
@@ -172,10 +178,13 @@ class DiscordActions:
     async def power(self, guild_id: int, user_id: int) -> Power:
         member = await self._fresh_member(guild_id, user_id)
         fixed = [r for r in member.roles if not r.is_default() and not r.is_assignable()]
+        everyone = self.client.get_guild(guild_id).default_role.permissions
         return Power(
             is_bot=member.bot,
             removable=tuple(r.id for r in member.roles if r.is_assignable()),
             kept=tuple(r.name for r in fixed if r.permissions.value & POWERFUL.value),
+            everyone=tuple(name.replace("_", " ").title() for name, on in everyone
+                           if on and getattr(DANGEROUS, name)),
         )
 
     async def remove_roles(self, guild_id: int, user_id: int, role_ids: tuple[int, ...]) -> None:
@@ -312,6 +321,8 @@ def build_client(config: Config) -> discord.Client:
         await interaction.followup.send(
             f"Honeypot is on in {channel.mention}. Make sure my role is above the members "
             "I should be able to kick.", ephemeral=True)
+        await notify_owner(actions, interaction.guild.id, interaction.user.id,
+                           "turned the honeypot on")
 
     @honeypot.command(name="off", description="Turn the honeypot off and delete its channel.")
     async def honeypot_off(interaction: discord.Interaction) -> None:
@@ -324,6 +335,9 @@ def build_client(config: Config) -> discord.Client:
             return
         text = "Honeypot is off and its channel is gone." if removed else "No honeypot was set."
         await interaction.followup.send(text, ephemeral=True)
+        if removed:
+            await notify_owner(actions, interaction.guild.id, interaction.user.id,
+                               "turned the honeypot off")
 
     @tree.command(name="restore", description="Give back the roles Contain removed.")
     @app_commands.describe(member="Someone who has their account back")
@@ -331,11 +345,12 @@ def build_client(config: Config) -> discord.Client:
     @app_commands.guild_only()
     async def restore_(interaction: discord.Interaction, member: discord.User) -> None:
         await interaction.response.defer(ephemeral=True)
-        text = await restore(store, interaction.guild, interaction.user, member.id)
+        text = await restore(store, interaction.guild, interaction.user, member.id,
+                             actions=actions, watch=mod_watch)
         await interaction.followup.send(text, ephemeral=True)
 
     tree.add_command(honeypot)
-    tree.add_command(build_settings_group(store, config.retention_days))
+    tree.add_command(build_settings_group(store, config.retention_days, actions))
 
     @client.event
     async def on_ready() -> None:
@@ -356,6 +371,7 @@ def build_client(config: Config) -> discord.Client:
         perms = message.author.guild_permissions if hasattr(message.author, "guild_permissions") else None
         can_moderate = bool(perms and (perms.administrator or perms.moderate_members
                                        or perms.manage_messages))
+        privileged = bool(perms and perms.value & DANGEROUS.value)
         if await handle_honeypot(
             store=store, actions=actions, now=time.time(), guild_id=message.guild.id,
             channel_id=message.channel.id, message_id=message.id, user_id=message.author.id,
@@ -368,7 +384,7 @@ def build_client(config: Config) -> discord.Client:
             guild_id=message.guild.id, channel_id=message.channel.id, message_id=message.id,
             user_id=message.author.id, content=message.content, is_bot=message.author.bot,
             is_webhook=message.webhook_id is not None,
-            can_moderate=can_moderate,
+            can_moderate=can_moderate, privileged=privileged,
         )
 
     return client

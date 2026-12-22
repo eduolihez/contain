@@ -7,7 +7,7 @@ from dataclasses import replace
 import discord
 from discord import app_commands
 
-from contain.responder import span
+from contain.responder import Actions, notify_owner, span
 from contain.settings import LIMITS, GuildSettings
 from contain.store import Store
 
@@ -24,6 +24,9 @@ ADMINS_ONLY = "Only the server owner or an administrator can do this."
 # A hacked administrator must not be able to turn off what watches them.
 OWNER_SETTINGS = {"mod_watch", "mod_action_limit", "mod_window_seconds"}
 OWNER_ONLY = "Only the server owner can change how I watch moderators."
+# While moderators are watched, loosening detection would blind the watch too.
+WATCHED_SETTINGS = {"spam_channels", "spam_window_seconds", "timeout_minutes"}
+OWNER_DETECTION = "While I watch moderators, only the server owner can change detection."
 
 
 def can_configure(user, guild) -> bool:
@@ -69,8 +72,17 @@ def change_settings(store: Store, guild, user, *, retention_days: int = 30, **ch
     given = {name: value for name, value in changes.items() if value is not None}
     if OWNER_SETTINGS & given.keys() and user.id != guild.owner_id:
         return OWNER_ONLY
+    current = store.settings(guild.id)
+    if current.mod_watch and WATCHED_SETTINGS & given.keys() and user.id != guild.owner_id:
+        return OWNER_DETECTION
+    if "mod_log_channel_id" in given:
+        channel = guild.get_channel(given["mod_log_channel_id"])
+        mine = channel.permissions_for(guild.me) if channel else None
+        if not (mine and mine.view_channel and mine.send_messages):
+            return ("Nothing changed: I can't write in that channel. Let my role view it and "
+                    "send messages there.")
     try:
-        settings = replace(store.settings(guild.id), **given)
+        settings = replace(current, **given)
     except ValueError as exc:
         return f"Nothing changed: {exc}."
     if settings.kick_ban and settings.kick_window_minutes > retention_days * 24 * 60:
@@ -81,15 +93,20 @@ def change_settings(store: Store, guild, user, *, retention_days: int = 30, **ch
     return describe(settings) + missing_permissions(settings, guild.me.guild_permissions)
 
 
-def build_settings_group(store: Store, retention_days: int = 30) -> app_commands.Group:
+def build_settings_group(
+    store: Store, retention_days: int = 30, actions: Actions | None = None,
+) -> app_commands.Group:
     group = app_commands.Group(
         name="settings", description="See and change what Contain does in this server.",
         default_permissions=discord.Permissions(administrator=True), guild_only=True,
     )
     async def change(interaction: discord.Interaction, **changes) -> None:
-        text = change_settings(store, interaction.guild, interaction.user,
-                               retention_days=retention_days, **changes)
+        guild, user = interaction.guild, interaction.user
+        before = store.settings(guild.id)
+        text = change_settings(store, guild, user, retention_days=retention_days, **changes)
         await interaction.response.send_message(text, ephemeral=True)
+        if actions and store.settings(guild.id) != before:
+            await notify_owner(actions, guild.id, user.id, "changed my settings")
 
     @group.command(name="show", description="Show the current settings.")
     async def show(interaction: discord.Interaction) -> None:

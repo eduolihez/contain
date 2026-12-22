@@ -7,10 +7,11 @@ from types import SimpleNamespace as NS
 import discord
 import pytest
 
+from contain import bot
 from contain.auditwatch import handle_audit_entry
 from contain.bot import DiscordActions, handle_message
-from contain.detector import SpamDetector
-from contain.responder import Power
+from contain.detector import Hit, SpamDetector
+from contain.responder import Power, respond_moderator
 from contain.restore import restore
 from contain.settings import GuildSettings
 from contain.settings_commands import build_settings_group, change_settings
@@ -306,10 +307,10 @@ def test_only_the_owner_can_change_how_moderators_are_watched():
     admin = user(7, admin=True)
     assert "owner" in change_settings(store, guild, admin, mod_watch=False)
     assert store.settings(GUILD).mod_watch
-    change_settings(store, guild, admin, timeout_minutes=5)
-    assert store.settings(GUILD).timeout_minutes == 5
     change_settings(store, guild, user(OWNER), mod_watch=False)
     assert not store.settings(GUILD).mod_watch
+    change_settings(store, guild, admin, timeout_minutes=5)
+    assert store.settings(GUILD).timeout_minutes == 5
 
 
 def test_turning_it_on_says_which_permissions_are_missing():
@@ -338,7 +339,7 @@ def real_role(rid, *, assignable=True, default=False, **perms):
               is_default=lambda: default, permissions=discord.Permissions(**perms))
 
 
-def actions_for(member):
+def actions_for(member, everyone=None):
     edits = []
 
     async def edit(*, roles, reason):
@@ -348,7 +349,8 @@ def actions_for(member):
         return member
 
     member.edit = edit
-    guild = NS(owner_id=OWNER, fetch_member=fetch_member)
+    default_role = NS(permissions=everyone or discord.Permissions.none())
+    guild = NS(owner_id=OWNER, fetch_member=fetch_member, default_role=default_role)
     return DiscordActions(NS(get_guild=lambda gid: guild), None), edits
 
 
@@ -413,3 +415,200 @@ def test_restore_gives_the_roles_back_even_if_the_timeout_stays():
     reply = bring_back(store, guild_with(m, Role(11, 1)), user(OWNER))
     assert m.calls[-1] == ("add", [11]) and "timeout" in reply
     assert store.saved_roles(GUILD, MOD) == ()
+
+
+# --- what the review found ---
+
+@pytest.mark.parametrize("change", [
+    {"spam_channels": 10}, {"spam_window_seconds": 10}, {"timeout_minutes": 1},
+])
+def test_while_watching_only_the_owner_can_loosen_detection(change):
+    store, guild = server(), NS(id=GUILD, owner_id=OWNER, me=ME)
+    assert "owner" in change_settings(store, guild, user(7, admin=True), **change)
+    assert store.settings(GUILD) == ON
+
+
+def slash(store, actor, sent):
+    async def send_message(text, *, ephemeral):
+        sent.append(text)
+
+    guild = NS(id=GUILD, owner_id=OWNER, me=ME)
+    return NS(guild=guild, user=actor, response=NS(send_message=send_message))
+
+
+def run_show_or_change(store, a, actor, name, *args):
+    group = build_settings_group(store, actions=a)
+    asyncio.run(group.get_command(name).callback(slash(store, actor, []), *args))
+
+
+def test_the_owner_hears_when_someone_else_changes_the_settings():
+    store, a = Store(":memory:"), FakeActions()
+    admin = user(7, admin=True)
+    run_show_or_change(store, a, admin, "show")
+    run_show_or_change(store, a, user(8), "kicks", True)
+    run_show_or_change(store, a, user(OWNER), "kicks", True)
+    assert a.calls == [], "looking, being refused and the owner's own changes are not news"
+    run_show_or_change(store, a, admin, "kicks", False)
+    assert names(a) == ["dm"] and a.calls[0][1] == OWNER and "<@7>" in a.calls[0][2]
+
+
+def test_the_owner_hears_when_someone_else_restores_roles():
+    store, a = server(), FakeActions()
+    store.save_roles(GUILD, MOD, (11,), now=1.0)
+    asyncio.run(restore(store, guild_with(Member(), Role(11, 1)), user(7, admin=True, top=9), MOD,
+                        actions=a))
+    assert names(a) == ["dm"] and a.calls[0][1] == OWNER and f"<@{MOD}>" in a.calls[0][2]
+
+
+@pytest.mark.parametrize("sub", ["set", "off"])
+def test_the_owner_hears_when_someone_else_moves_the_honeypot(sub, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "data").mkdir()
+    told = []
+
+    async def done(*args, **kwargs):
+        return NS(mention="#trap")
+
+    async def dm(self, user_id, text):
+        told.append((user_id, text))
+
+    async def nothing(*args, **kwargs):
+        pass
+
+    monkeypatch.setattr(bot, "create_honeypot", done)
+    monkeypatch.setattr(bot, "remove_honeypot", done)
+    monkeypatch.setattr(DiscordActions, "dm", dm)
+    monkeypatch.setattr(DiscordActions, "owner_id", lambda self, gid: OWNER)
+    monkeypatch.setattr(DiscordActions, "server_name", lambda self, gid: "S")
+    client = bot.build_client(NS(mod_log_channel_id=None, retention_days=30))
+    command = client._connection._command_tree.get_command("honeypot").get_command(sub)
+    interaction = NS(guild=NS(id=GUILD), user=user(7, admin=True),
+                     response=NS(defer=nothing), followup=NS(send=nothing))
+    asyncio.run(command.callback(interaction))
+    assert [u for u, _ in told] == [OWNER]
+
+
+def test_dangerous_permissions_on_everyone_are_reported():
+    store, a = server(), FakeActions(power=Power(removable=(11,), everyone=("Ban Members",)))
+    happen(store, a, *three())
+    alert = next(c[2] for c in a.calls if c[0] == "alert")
+    assert "@\u200beveryone" in alert and "Ban Members" in alert
+
+
+def test_power_reads_what_everyone_may_do_but_not_mentions():
+    member = NS(bot=False, roles=[real_role(1, default=True)])
+    actions, _ = actions_for(
+        member, everyone=discord.Permissions(ban_members=True, mention_everyone=True))
+    assert asyncio.run(actions.power(GUILD, MOD)).everyone == ("Ban Members",)
+
+
+def test_staff_who_can_only_kick_are_locked_like_moderators():
+    for settings, expected in ((ON, "power"), (GuildSettings(), "timeout")):
+        store, a, det = server(settings), FakeActions(), SpamDetector()
+        for ch in (1, 2, 3):
+            asyncio.run(handle_message(
+                detector=det, store=store, actions=a, now=float(ch), guild_id=GUILD,
+                channel_id=ch, message_id=ch, user_id=MOD, content="free nitro here now",
+                is_bot=False, is_webhook=False, can_moderate=False, privileged=True))
+        assert names(a)[0] == expected
+
+
+def prune(eid, removed):
+    e = entry(eid, Action.member_prune, at=eid)
+    e.extra = NS(members_removed=removed)
+    return e
+
+
+def test_one_mass_prune_is_enough_and_an_empty_one_is_nothing():
+    store, a = server(), FakeActions()
+    happen(store, a, prune(1, 0), prune(2, 0), prune(3, 0))
+    assert a.calls == []
+    happen(store, a, prune(4, 200))
+    assert "remove_roles" in names(a)
+
+
+class SlowActions(FakeActions):
+    """Every call gives other tasks a turn, and removed roles stay removed."""
+
+    async def _do(self, name, *args):
+        await asyncio.sleep(0)
+        await super()._do(name, *args)
+
+    async def remove_roles(self, guild_id, user_id, role_ids):
+        await super().remove_roles(guild_id, user_id, role_ids)
+        self.roles = Power()
+
+
+def hit(i):
+    return Hit(GUILD, MOD, "scam", (i,), ((i, i),), reason="scam-link")
+
+
+def test_ten_links_at_once_make_one_response():
+    store, a = server(), SlowActions()
+
+    async def burst():
+        await asyncio.gather(*(respond_moderator(
+            hit(i), actions=a, store=store, now=1.0, settings=ON) for i in range(10)))
+
+    asyncio.run(burst())
+    assert names(a).count("delete") == 10 and names(a).count("alert") == 1
+    assert names(a).count("timeout") == 1 and store.saved_roles(GUILD, MOD) == (11, 12)
+    a.calls.clear()
+    a.roles = Power(removable=(11,))  # someone gave a role back: that is a new lock
+    asyncio.run(respond_moderator(hit(11), actions=a, store=store, now=2.0, settings=ON))
+    assert "remove_roles" in names(a) and "alert" in names(a)
+
+
+@pytest.mark.parametrize("fail", ["remove_roles", "timeout"])
+def test_a_failed_lock_does_not_buy_a_quiet_window(fail):
+    store, a = server(), FakeActions(fail={fail})
+    watch = happen(store, a, *three())
+    a.calls.clear()
+    happen(store, a, *[entry(i, at=i) for i in (4, 5, 6)], watch=watch)
+    assert "power" in names(a)
+
+
+def test_after_restore_a_new_burst_is_caught():
+    store, a = server(), FakeActions()
+    watch = happen(store, a, *three())
+    asyncio.run(restore(store, guild_with(Member(), Role(11, 1), Role(12, 2)), user(OWNER), MOD,
+                        watch=watch))
+    a.calls.clear()
+    happen(store, a, *[entry(i, at=i) for i in (4, 5, 6)], watch=watch)
+    assert "remove_roles" in names(a)
+
+
+def test_old_saved_roles_are_replaced_not_merged():
+    store = server()
+    store.save_roles(GUILD, MOD, (11,), now=1.0)
+    store.save_roles(GUILD, MOD, (12,), now=2.0 + 86400)
+    assert store.saved_roles(GUILD, MOD) == (12,)
+
+
+def test_an_alert_channel_contain_cannot_write_in_is_refused():
+    store = server()
+    closed = NS(permissions_for=lambda me: discord.Permissions(view_channel=True))
+    guild = NS(id=GUILD, owner_id=OWNER, me=ME, get_channel=lambda cid: closed)
+    reply = change_settings(store, guild, user(OWNER), mod_log_channel_id=5)
+    assert "Nothing changed" in reply and store.settings(GUILD).mod_log_channel_id is None
+
+
+def test_long_role_names_do_not_break_the_alert():
+    kept = tuple(f"{i}" + "x" * 99 for i in range(40))
+    store, a = server(), FakeActions(power=Power(removable=(11,), kept=kept))
+    happen(store, a, *three())
+    texts = [c[-1] for c in a.calls if c[0] in ("alert", "dm")]
+    assert all(len(t) <= 2000 for t in texts) and "35 more" in texts[-1]
+
+
+@pytest.mark.parametrize("broken", ["record_incident", "save_roles"])
+def test_a_database_error_does_not_silence_the_alert(broken, monkeypatch):
+    store, a = server(), FakeActions()
+
+    def boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store, broken, boom)
+    happen(store, a, *three())
+    assert "alert" in names(a) and a.calls[-1][1] == OWNER and "timeout" in names(a)
+    assert ("remove_roles" in names(a)) == (broken != "save_roles")

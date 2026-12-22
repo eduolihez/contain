@@ -1,5 +1,6 @@
 import { botSync } from "./api";
 import { callback, login, logout } from "./auth";
+import { purge } from "./db";
 import type { Env } from "./env";
 import { home, privacy, save, server } from "./pages";
 import { STYLE } from "./style";
@@ -39,4 +40,5 @@ export async function handle(request: Request, env: Env, fetcher: typeof fetch =
 // The global fetch is wrapped: called as a plain reference it loses its `this` in workerd.
 export default {
   fetch: (request: Request, env: Env) => handle(request, env, (input, init) => fetch(input, init)),
+  scheduled: (_controller: ScheduledController, env: Env) => purge(env),
 } satisfies ExportedHandler<Env>;

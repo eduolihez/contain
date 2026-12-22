@@ -25,8 +25,10 @@ export async function botSync(request: Request, env: Env): Promise<Response> {
   if (!(await authorised(request, env))) return new Response("Unauthorized", { status: 401 });
   const body: unknown = await request.json().catch(() => null);
   if (!isObject(body) || !Array.isArray(body.guilds) || !Array.isArray(body.results) ||
-      !body.guilds.every(isGuild) || !body.results.every(isResult)) {
+      !body.guilds.every(isGuild) || !body.results.every(isResult) ||
+      !(body.unavailable === undefined || (Array.isArray(body.unavailable) && body.unavailable.every(isSnowflake)))) {
     return new Response("Bad request", { status: 400 });
   }
-  return Response.json({ changes: await sync(env, body.guilds as Guild[], body.results as Result[]) });
+  const unavailable = (body.unavailable ?? []) as string[];
+  return Response.json({ changes: await sync(env, body.guilds as Guild[], body.results as Result[], unavailable) });
 }

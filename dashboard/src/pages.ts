@@ -122,8 +122,9 @@ export function privacy(): Response {
     <p>This panel changes the settings of the Contain Discord bot. It keeps as little as it can.</p>
     <h2>Logging in</h2>
     <p>Discord tells the panel your user ID, your username and which servers you own or administer.
-    The panel uses that once and then revokes Discord's token, which it never stores. Your session
-    lasts one hour and is kept with one cookie. There are no tracking cookies and no analytics.</p>
+    The panel keeps those for your session, which lasts one hour, and remembers you with one cookie.
+    It uses Discord's access token once, then revokes it and never stores it. There are no tracking
+    cookies and no analytics.</p>
     <h2>What is stored</h2>
     <p>For each server Contain is in: its name, its owner's ID, its settings, the names of the channels
     Contain can write in and the permissions it is missing. This is deleted when the bot leaves.</p>

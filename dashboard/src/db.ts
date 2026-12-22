@@ -2,6 +2,7 @@ import type { Env } from "./env";
 
 export const EXPIRY_SECONDS = 600;
 const RETENTION_SECONDS = 30 * 86400;
+const DAY_SECONDS = 86400;
 
 export type Settings = Record<string, number | boolean | string | null>;
 
@@ -62,18 +63,33 @@ export async function addChange(env: Env, guildId: string, actorId: string, fiel
   ).bind(guildId, actorId, JSON.stringify(fields), now()).run();
 }
 
-/** Store what the bot sent and give back what it still has to do. */
-export async function sync(env: Env, guilds: Guild[], results: Result[]) {
+/** Daily, so nothing outlives its retention when the bot stops syncing. */
+export async function purge(env: Env): Promise<void> {
   const time = now();
-  const keep = JSON.stringify(guilds.map((g) => g.id));
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM changes WHERE created_at < ?").bind(time - RETENTION_SECONDS),
+    env.DB.prepare("DELETE FROM guilds WHERE updated_at < ?").bind(time - RETENTION_SECONDS),
+    env.DB.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(time),
+  ]);
+}
+
+/** Store what the bot sent and give back what it still has to do. */
+export async function sync(env: Env, guilds: Guild[], results: Result[], unavailable: string[] = []) {
+  const time = now();
+  // Unavailable servers are still the bot's: keep what is already stored about them.
+  const keep = JSON.stringify([...guilds.map((g) => g.id), ...unavailable]);
   await env.DB.batch([
     env.DB.prepare("DELETE FROM guilds WHERE id NOT IN (SELECT value FROM json_each(?))").bind(keep),
     env.DB.prepare("DELETE FROM changes WHERE guild_id NOT IN (SELECT value FROM json_each(?)) OR created_at < ?")
       .bind(keep, time - RETENTION_SECONDS),
     env.DB.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(time),
+    // A row is written only when it changed, or once a day so updated_at still means "last seen".
     ...guilds.map((g) =>
-      env.DB.prepare("INSERT OR REPLACE INTO guilds (id, data, updated_at) VALUES (?, ?, ?)")
-        .bind(g.id, JSON.stringify(g), time)),
+      env.DB.prepare(
+        "INSERT INTO guilds (id, data, updated_at) VALUES (?, ?, ?) " +
+        "ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at " +
+        "WHERE guilds.data <> excluded.data OR guilds.updated_at < excluded.updated_at - ?",
+      ).bind(g.id, JSON.stringify(g), time, DAY_SECONDS)),
     ...results.map((r) =>
       env.DB.prepare("UPDATE changes SET status = ?, text = ? WHERE id = ? AND status IN ('pending', 'expired')")
         .bind(r.status, r.text, r.id)),

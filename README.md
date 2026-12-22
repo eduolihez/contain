@@ -126,8 +126,9 @@ Each server's settings stay until you change them.
 
 The web panel keeps a copy of each server's settings, its name, its owner's ID and
 the names of the channels Contain can write in, until the bot leaves. It keeps
-saved changes, with the ID of who made them, for 30 days. It uses Discord's login
-once and stores no Discord token.
+saved changes, with the ID of who made them, for 30 days. A login is kept for an
+hour: your user ID, your username and the IDs of the servers you administer. The
+panel stores no Discord token.
 
 Contain Support builds each ticket's HTML copy and downloads its files in
 memory, and never writes either to disk. Both end up only in your ticket log

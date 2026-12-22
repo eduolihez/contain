@@ -22,6 +22,8 @@ log = logging.getLogger(__name__)
 
 FIELDS = frozenset(f.name for f in fields(GuildSettings))
 NOT_UNDERSTOOD = "Nothing changed: the request was not understood."
+MAX_CHANGES = 50  # per round, whatever the panel sends
+MAX_ANSWER_BYTES = 1_000_000
 
 
 def _writable(guild) -> list:
@@ -68,39 +70,46 @@ def _values(asked, guild) -> dict | None:
 async def apply_change(
     change: dict, *, client, store: Store, actions: Actions, retention_days: int,
 ) -> dict:
-    """Apply one requested change once and return the answer for the panel."""
+    """Apply one requested change once and return the answer for the panel.
+
+    Raises if Discord cannot be asked right now: the change stays pending."""
     change_id = change["id"]
     request = json.dumps(change, sort_keys=True)
     done = store.change_result(change_id, request)
     if done is None:
-        done = await _decide(change, client, store, actions, retention_days)
+        *done, notify = await _decide(change, client, store, retention_days)
+        # Stored before the DM, so a restart while it is being sent cannot apply this twice.
         store.save_change_result(change_id, request, *done, now=time.time())
+        if notify:
+            await _tell_owner(actions, *notify)
     return {"id": change_id, "status": done[0], "text": done[1]}
 
 
-async def _decide(change, client, store, actions, retention_days) -> tuple[str, str]:
+async def _decide(change, client, store, retention_days) -> tuple[str, str, tuple | None]:
+    """(status, text, who to tell the owner about, if anything really changed)."""
     try:
         guild_id, actor_id = int(change["guild_id"]), int(change["actor_id"])
     except (KeyError, TypeError, ValueError):
-        return "refused", NOT_UNDERSTOOD
+        return "refused", NOT_UNDERSTOOD, None
     guild = client.get_guild(guild_id)
     if guild is None:
-        return "refused", "Nothing changed: I am not in that server."
+        return "refused", "Nothing changed: I am not in that server.", None
+    if guild.me is None:
+        raise RuntimeError("the server is unavailable")
     try:
         actor = await guild.fetch_member(actor_id)  # live, never what the panel believes
     except discord.NotFound:
-        return "refused", "Nothing changed: that account is not in the server."
+        return "refused", "Nothing changed: that account is not in the server.", None
     values = _values(change.get("fields"), guild)
     if values is None:
-        return "refused", NOT_UNDERSTOOD
+        return "refused", NOT_UNDERSTOOD, None
     before = store.settings(guild_id)
     saved, text = apply_settings(
         store, guild, actor, retention_days=retention_days, **values)
     if not saved:
-        return "refused", text
-    if store.settings(guild_id) != before:
-        await _tell_owner(actions, guild_id, actor_id)
-    return "applied", text
+        return "refused", text, None
+    changed = store.settings(guild_id) != before
+    return "applied", text, (guild_id, actor_id) if changed else None
 
 
 async def _tell_owner(actions: Actions, guild_id: int, actor_id: int) -> None:
@@ -129,13 +138,24 @@ async def sync_once(
     retention_days: int,
 ) -> None:
     def body(results: list[dict]) -> dict:
-        return {"guilds": [snapshot(g, store) for g in client.guilds], "results": results}
+        guilds, unavailable = [], []
+        for guild in client.guilds:
+            try:
+                guilds.append(snapshot(guild, store))
+            except Exception as exc:  # noqa: BLE001 - one server must not stop the rest
+                # Sent apart so the panel keeps what it had instead of forgetting the server.
+                unavailable.append(str(guild.id))
+                log.warning("no panel snapshot for server %s: %s", guild.id, exc)
+        return {"guilds": guilds, "unavailable": unavailable, "results": results}
 
-    results = [
-        await apply_change(
-            change, client=client, store=store, actions=actions, retention_days=retention_days)
-        for change in _requested(await post(body([])))
-    ]
+    results = []
+    for change in _requested(await post(body([])))[:MAX_CHANGES]:
+        try:
+            results.append(await apply_change(
+                change, client=client, store=store, actions=actions,
+                retention_days=retention_days))
+        except Exception as exc:  # noqa: BLE001 - left pending, the others still run
+            log.warning("panel change %s not applied yet: %s", change["id"], exc)
     if results:
         await post(body(results))
 
@@ -159,6 +179,11 @@ def http_post(url: str, key: str) -> Callable[[dict], Awaitable[object]]:
         ):
             if response.status != 200:
                 raise RuntimeError(f"the panel answered {response.status}")
-            return await response.json()
+            answer = bytearray()
+            async for chunk in response.content.iter_chunked(65536):
+                answer += chunk
+                if len(answer) > MAX_ANSWER_BYTES:
+                    raise RuntimeError("the panel's answer is too big")
+            return json.loads(answer)
 
     return post

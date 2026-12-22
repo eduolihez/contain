@@ -1,14 +1,17 @@
 """Changes asked for in the web panel: the bot checks and applies them."""
 
 import asyncio
+import json
 from types import SimpleNamespace as NS
 from typing import ClassVar
 
 import discord
+import pytest
+from aiohttp import web
 
 from contain.settings import GuildSettings
 from contain.store import Store
-from contain.sync import apply_change, safe_sync, snapshot, sync_once
+from contain.sync import apply_change, http_post, safe_sync, snapshot, sync_once
 from tests.test_responder import FakeActions
 
 GUILD, OWNER, ADMIN, MEMBER, CHANNEL = 1, 9, 5, 6, 77
@@ -156,3 +159,98 @@ def test_sync_loop_survives_an_error():
 
     asyncio.run(safe_sync(
         post=post, client=Client(), store=Store(":memory:"), actions=Actions(), retention_days=30))
+
+
+class Stub:
+    """What discord.py keeps for a server Discord could not send: no me, no name."""
+
+    id, name, owner_id, me = 2, "", None, None
+    text_channels: ClassVar = []
+
+
+class TwoGuilds(Client):
+    guilds: ClassVar = [Guild(), Stub()]
+
+    def get_guild(self, guild_id):
+        return {GUILD: self.guilds[0], 2: self.guilds[1]}.get(guild_id)
+
+
+def run_round(answers, *, client=None, store=None, actions=None):
+    posted = []
+
+    async def post(body):
+        posted.append(body)
+        return {"changes": answers if len(posted) == 1 else []}
+
+    asyncio.run(sync_once(
+        post=post, client=client or Client(), store=store or Store(":memory:"),
+        actions=actions or Actions(), retention_days=30))
+    return posted
+
+
+def test_an_unavailable_server_does_not_stop_the_others():
+    store = Store(":memory:")
+    posted = run_round(
+        [change({"spam_channels": 4}), change({"spam_channels": 4}, id=2, guild=2)],
+        client=TwoGuilds(), store=store)
+    assert [g["id"] for g in posted[0]["guilds"]] == [str(GUILD)]
+    assert posted[0]["unavailable"] == ["2"]
+    # The change for the missing server waits; it is not refused for good.
+    assert [r["id"] for r in posted[1]["results"]] == [1]
+    assert store.settings(2) == GuildSettings()
+
+
+def test_one_failing_lookup_does_not_block_the_queue():
+    class Flaky(Guild):
+        async def fetch_member(self, user_id):
+            if user_id == OWNER:
+                raise discord.HTTPException(NS(status=503, reason="Unavailable"), "try later")
+            return await super().fetch_member(user_id)
+
+    class FlakyClient(Client):
+        guilds: ClassVar = [Flaky()]
+
+    posted = run_round(
+        [change({"spam_channels": 4}), change({"spam_channels": 5}, id=2, actor=OWNER),
+         change({"spam_channels": 6}, id=3)], client=FlakyClient())
+    assert [r["id"] for r in posted[1]["results"]] == [1, 3]
+
+
+def test_the_result_is_stored_before_the_owner_is_told():
+    store = Store(":memory:")
+
+    class Restarting(Actions):
+        async def dm(self, user_id, message):
+            assert store.change_result(1, json.dumps(change({"spam_channels": 4}), sort_keys=True))
+            self.calls.append(("dm", user_id, message))
+
+    actions = Restarting()
+    run(change({"spam_channels": 4}), store, actions)
+    assert len(owner_messages(actions)) == 1
+
+
+def test_takes_at_most_fifty_changes_a_round():
+    posted = run_round([change({"spam_channels": 4}, id=n) for n in range(1, 61)])
+    assert len(posted[1]["results"]) == 50
+
+
+def test_refuses_an_oversized_answer_from_the_panel():
+    async def serve(payload):
+        async def handler(request):
+            return web.Response(body=payload, content_type="application/json")
+
+        app = web.Application()
+        app.router.add_post("/api/sync", handler)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = runner.addresses[0][1]
+        try:
+            return await http_post(f"http://127.0.0.1:{port}", "k")({})
+        finally:
+            await runner.cleanup()
+
+    assert asyncio.run(serve(b'{"changes": []}')) == {"changes": []}
+    with pytest.raises(RuntimeError):
+        asyncio.run(serve(b'{"changes": [], "x": "' + b"a" * 2_000_000 + b'"}'))

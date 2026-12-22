@@ -67,31 +67,38 @@ def missing_permissions(settings: GuildSettings, mine: discord.Permissions) -> s
 
 
 def change_settings(store: Store, guild, user, *, retention_days: int = 30, **changes) -> str:
-    """Save the values that were given (None means "leave it") and say what is set now."""
+    return apply_settings(store, guild, user, retention_days=retention_days, **changes)[1]
+
+
+def apply_settings(
+    store: Store, guild, user, *, retention_days: int = 30, **changes,
+) -> tuple[bool, str]:
+    """Save the values that were given (None means "leave it") and say what is set now.
+    The flag is False when nothing was saved because the request was refused."""
     if not can_configure(user, guild):
-        return ADMINS_ONLY
+        return False, ADMINS_ONLY
     given = {name: value for name, value in changes.items() if value is not None}
     if OWNER_SETTINGS & given.keys() and user.id != guild.owner_id:
-        return OWNER_ONLY
+        return False, OWNER_ONLY
     current = store.settings(guild.id)
     if current.mod_watch and WATCHED_SETTINGS & given.keys() and user.id != guild.owner_id:
-        return OWNER_DETECTION
+        return False, OWNER_DETECTION
     if "mod_log_channel_id" in given:
         channel = guild.get_channel(given["mod_log_channel_id"])
         mine = channel.permissions_for(guild.me) if channel else None
         if not (mine and mine.view_channel and mine.send_messages):
-            return ("Nothing changed: I can't write in that channel. Let my role view it and "
-                    "send messages there.")
+            return False, ("Nothing changed: I can't write in that channel. Let my role view it "
+                           "and send messages there.")
     try:
         settings = replace(current, **given)
     except ValueError as exc:
-        return f"Nothing changed: {exc}."
+        return False, f"Nothing changed: {exc}."
     if settings.kick_ban and settings.kick_window_minutes > retention_days * 24 * 60:
-        return (f"Nothing changed: I only keep kicks for {retention_days} days, so the time "
-                "can't be longer than that.")
+        return False, (f"Nothing changed: I only keep kicks for {retention_days} days, so the "
+                       "time can't be longer than that.")
     if given:
         store.save_settings(guild.id, settings)
-    return describe(settings) + missing_permissions(settings, guild.me.guild_permissions)
+    return True, describe(settings) + missing_permissions(settings, guild.me.guild_permissions)
 
 
 def build_settings_group(

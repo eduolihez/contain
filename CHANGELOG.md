@@ -5,6 +5,7 @@ All notable changes are listed here. Each GitHub release is also posted to the
 
 ## Unreleased
 
+- Web panel to change a server's settings after logging in with Discord (`dashboard/`, not online yet). The bot collects changes every 30 seconds, checks them again and tells the server owner by DM.
 - Contain's DMs, alerts, honeypot notice and command replies are now embeds, and the DMs and the notice have a banner. Without Embed Links, alerts and the notice are posted as plain text.
 - The honeypot's kick DM has an invite back to the server that works once and expires after 7 days. Contain now asks for Create Invite on its own role, and sends the DM without a link if the role doesn't have it.
 - `/settings`: each server sets its own limits, timeout length and alert channel. Alerts from one server never go to another server's channel.

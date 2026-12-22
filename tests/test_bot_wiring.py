@@ -215,3 +215,14 @@ def test_bot_shows_a_watching_status():
 
     a = build_presence()
     assert a.type is discord.ActivityType.watching and a.name == "for compromised accounts"
+
+
+def test_server_name_comes_from_the_guild_cache():
+    from types import SimpleNamespace as NS
+
+    from contain.bot import DiscordActions
+
+    client = NS(get_guild=lambda gid: NS(name="Contain | Support") if gid == 1 else None)
+    actions = DiscordActions(client, None)
+    assert actions.server_name(1) == "Contain | Support"
+    assert actions.server_name(2) is None

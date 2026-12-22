@@ -18,8 +18,10 @@ _CONFUSABLES = str.maketrans(
         "\u03bd": "v", "\u03c1": "p", "\u03c4": "t", "\u03c5": "u", "\u03c7": "x",
     }
 )
-_URL = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
+# No square brackets: "[https://bad.tld](x)" would make urlsplit raise.
+_URL = re.compile(r"https?://[^\s<>\"'\[\]]+", re.IGNORECASE)
 _SPACES = re.compile(r"\s+")
+_HOST = re.compile(r"[\w.-]*")
 
 
 def normalize(text: str) -> str:
@@ -37,7 +39,9 @@ def fingerprint(text: str) -> str | None:
 def extract_domains(text: str) -> list[str]:
     seen: list[str] = []
     for url in _URL.findall(text):
-        host = (urlsplit(url).hostname or "").lower().removeprefix("www.")
+        # Markdown and punctuation stick to links: "[text](https://bad.tld)", "bad.tld."
+        host = _HOST.match((urlsplit(url).hostname or "").lower())[0]
+        host = host.strip(".").removeprefix("www.")
         if host and host not in seen:
             seen.append(host)
     return seen

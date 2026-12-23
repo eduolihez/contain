@@ -5,8 +5,8 @@ from __future__ import annotations
 import hashlib
 import logging
 import time
-from functools import partial
 from datetime import timedelta
+from functools import partial
 
 import discord
 from discord import app_commands

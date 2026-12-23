@@ -64,7 +64,7 @@ export async function callback(request: Request, env: Env, fetcher: typeof fetch
   await env.DB.prepare(
     "INSERT INTO sessions (id_hash, user_id, username, guild_ids, expires_at) VALUES (?, ?, ?, ?, ?)",
   ).bind(await hash(token), account.userId, account.username, JSON.stringify(account.guildIds), now() + HOUR).run();
-  const headers = new Headers({ Location: env.PUBLIC_URL });
+  const headers = new Headers({ Location: `${env.PUBLIC_URL}/servers` });
   headers.append("Set-Cookie", setCookie(SESSION, token, HOUR));
   headers.append("Set-Cookie", setCookie(STATE, "", 0));
   if (account.inSupport) headers.append("Set-Cookie", setCookie(JOINED, account.userId, YEAR));

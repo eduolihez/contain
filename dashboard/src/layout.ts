@@ -45,7 +45,7 @@ ${description && canonical !== undefined && meta(full, description, `${SITE}${ca
 <a class="skip" href="#content">Skip to content</a>
 <header class="topbar"><div class="wrap"><a class="brand" href="${ROOT}">${mark}<span>Contain</span></a>
 <nav aria-label="Main">${landing && html`<a class="section" href="#features">Features</a><a class="section" href="#how">How it works</a><a class="section" href="#faq">FAQ</a>`}
-<a href="${SUPPORT}">Support</a>${account}</nav></div></header>
+<a href="${SUPPORT}">Support</a>${user && html`<a class="button small dash" href="${ROOT}/servers">${landing ? "Open dashboard" : "Your servers"}</a>`}${account}</nav></div></header>
 <main id="content"${!landing && html` class="wrap"`}>${head ?? (!landing && html`<h1>${title}</h1>`)}${content}</main>
 <footer><div class="wrap">
 <div><p class="brand">${mark}<span>Contain</span></p><p>Incident response for Discord servers. Early development.</p></div>

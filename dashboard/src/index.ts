@@ -2,7 +2,7 @@ import { botSync } from "./api";
 import { callback, login, logout } from "./auth";
 import { purge } from "./db";
 import type { Env } from "./env";
-import { home, privacy, save, server } from "./pages";
+import { home, privacy, save, server, servers } from "./pages";
 import { STYLE } from "./style";
 
 const HEADERS = {
@@ -18,6 +18,7 @@ export async function route(request: Request, env: Env, fetcher: typeof fetch): 
 
   if (is("POST", "/api/sync")) return botSync(request, env);
   if (is("GET", "/")) return home(request, env);
+  if (is("GET", "/servers")) return servers(request, env);
   if (is("GET", "/login")) return login(request, env);
   if (is("GET", "/callback")) return callback(request, env, fetcher);
   if (is("POST", "/logout")) return logout(request, env);

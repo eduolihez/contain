@@ -5,6 +5,7 @@ import { CHANNEL, LABELS, LIMITS, ownerOnly, parse, SWITCHES } from "./forms";
 import { html, Html } from "./html";
 import { landing } from "./landing";
 import { mark, page, ROOT, SUPPORT } from "./layout";
+import { chip, tile } from "./ui";
 
 const MAX_PENDING = 5;
 // The real form is well under 2 KB.
@@ -67,21 +68,40 @@ const SECTIONS: Section[] = [
   },
 ];
 
-const back = html`<p><a class="button quiet" href="${ROOT}">Back to your servers</a></p>`;
+const back = html`<p><a class="button quiet" href="${ROOT}/servers">Back to your servers</a></p>`;
 
 const message = (title: string, text: string, status: number, user?: Session | null) =>
   page(title, html`<div class="card"><p>${text}</p>${back}</div>`, { user, status });
 
 export async function home(request: Request, env: Env): Promise<Response> {
+  return landing(await session(request, env));
+}
+
+const monogram = (name: string) => html`<span class="monogram" aria-hidden="true">${Array.from(name)[0]}</span>`;
+
+const overview = (guild: Guild, link?: string) => html`<ul class="tiles">${SECTIONS.map(({ id, title, summary, on }) =>
+  tile(title, summary(guild), on?.(guild), link && `${link}#${id}`))}</ul>`;
+
+async function serverCard(env: Env, guild: Guild): Promise<Html> {
+  const [last] = await recentChanges(env, guild.id);
+  const url = `${ROOT}/g/${guild.id}`;
+  return html`<li class="server-card">
+    <div class="server-head">${monogram(guild.name)}<h2>${guild.name}</h2><a class="button" href="${url}">Manage</a></div>
+    ${guild.missing.length > 0 && html`<p class="banner warning">Contain is missing permissions here: ${guild.missing.join(", ")}.</p>`}
+    ${overview(guild, url)}
+    <div class="last"><h3>Last change</h3>${last ? html`<ul class="changes">${outcome(last)}</ul>` : html`<p>No changes yet.</p>`}</div></li>`;
+}
+
+export async function servers(request: Request, env: Env): Promise<Response> {
   const user = await session(request, env);
-  if (!user) return landing();
+  if (!user) return Response.redirect(env.PUBLIC_URL, 303);
   const guilds = await listGuilds(env, user.guildIds);
-  const list = guilds.length
-    ? html`<ul class="servers">${guilds.map((g) => html`<li><a class="card" href="${ROOT}/g/${g.id}"><span class="monogram" aria-hidden="true">${Array.from(g.name)[0]}</span><span>${g.name}</span></a></li>`)}</ul>`
+  const content = guilds.length
+    ? html`<ul class="servers">${await Promise.all(guilds.map((g) => serverCard(env, g)))}</ul>`
     : html`<div class="card empty">${mark}<h2>No servers to show</h2>
       <p>Contain is not in any server you own or administer. It is still in early development and invites are closed.</p>
       <p><a class="button" href="${SUPPORT}">Ask in the support server</a></p></div>`;
-  return page("Your servers", list, { user });
+  return page("Your servers", content, { user, layout: "app" });
 }
 
 /** The server and whether the visitor owns it, or null when it is none of their business. */
@@ -128,22 +148,29 @@ export async function server(request: Request, env: Env, id: string): Promise<Re
   if (!found) return forbidden(user);
   const { guild, isOwner } = found;
   const changes = await recentChanges(env, id);
-  const content = html`
-    ${guild.missing.length > 0 && html`<p class="banner warning">Contain is missing permissions here: ${guild.missing.join(", ")}.</p>`}
-    ${changes.some((c) => c.status === "pending") && html`<p class="banner">Contain picks changes up within half a minute. Until then you still see the old values. <a href="${ROOT}/g/${id}">Reload</a></p>`}
-    ${!isOwner && html`<p class="banner">Settings marked "Owner only" can only be changed by the server owner.</p>`}
-    <nav class="jump" aria-label="Settings">${SECTIONS.map(({ id, title }) => html`<a href="#${id}">${title}</a>`)}</nav>
-    <div class="columns">
-    <form class="settings" method="post" action="${ROOT}/g/${id}">
-      <input type="hidden" name="was" value="${JSON.stringify(guild.settings)}">
-      ${SECTIONS.map(({ id, title, names, summary, on }) => html`<fieldset class="card" id="${id}"><legend>${title}</legend>
-        ${on && (on(guild) ? html`<p class="state on">On</p>` : html`<p class="state off">Off</p>`)}
-        <p class="rule">${summary(guild)}</p><div class="fields">${names.map((n) => field(n, guild, isOwner))}</div></fieldset>`)}
-      <div class="savebar"><button>Save</button></div>
-    </form>
-    ${changes.length > 0 && html`<aside><h2>Recent changes</h2><ul class="changes">${changes.map(outcome)}</ul></aside>`}
-    </div>`;
-  return page(guild.name, content, { user, layout: "server", head: html`<p class="crumb"><a href="${ROOT}">Your servers</a></p><h1>${guild.name}</h1>` });
+  const content = html`<div class="shell">
+    <div class="side">
+      <p class="crumb"><a href="${ROOT}/servers">Your servers</a></p>
+      <div class="server-head">${monogram(guild.name)}<h1>${guild.name}</h1></div>
+      <nav class="jump" aria-label="Settings">${SECTIONS.map(({ id, title }) => html`<a href="#${id}">${title}</a>`)}</nav>
+    </div>
+    <div class="panel">
+      ${guild.missing.length > 0 && html`<p class="banner warning">Contain is missing permissions here: ${guild.missing.join(", ")}.</p>`}
+      ${changes.some((c) => c.status === "pending") && html`<p class="banner">Contain picks changes up within half a minute. Until then you still see the old values. <a href="${ROOT}/g/${id}">Reload</a></p>`}
+      ${!isOwner && html`<p class="banner">Settings marked "Owner only" can only be changed by the server owner.</p>`}
+      ${overview(guild, `${ROOT}/g/${id}`)}
+      <div class="columns">
+      <form class="settings" method="post" action="${ROOT}/g/${id}">
+        <input type="hidden" name="was" value="${JSON.stringify(guild.settings)}">
+        ${SECTIONS.map(({ id, title, names, summary, on }) => html`<fieldset class="card" id="${id}"><legend>${title}</legend>
+          ${on && html`<p>${chip(on(guild))}</p>`}
+          <p class="rule">${summary(guild)}</p><div class="fields">${names.map((n) => field(n, guild, isOwner))}</div></fieldset>`)}
+        <div class="savebar"><button>Save</button></div>
+      </form>
+      ${changes.length > 0 && html`<aside><h2>Recent changes</h2><ul class="changes">${changes.map(outcome)}</ul></aside>`}
+      </div>
+    </div></div>`;
+  return page(guild.name, content, { user, layout: "server", head: html`` });
 }
 
 /** The request body as text, or null once it passes MAX_FORM_BYTES. Content-Length can be absent or wrong. */

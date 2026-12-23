@@ -1,12 +1,32 @@
 /** The public front page. The mock messages use the bot's own wording (src/contain/messages.py). */
+import type { Session } from "./auth";
 import { html, Html } from "./html";
 import { mark, page, ROOT, SOURCE, SUPPORT } from "./layout";
+import { tile } from "./ui";
 
 const JOINS = "Logging in also adds you to Contain Support, our Discord server.";
 
 const login = html`<p class="actions"><a class="button discord" href="${ROOT}/login">Log in with Discord</a>
   <a class="button ghost" href="${SUPPORT}">Join the support server</a></p>
   <p class="fineprint">${JOINS} You can leave at any time.</p>`;
+
+const enter = html`<p class="actions"><a class="button big" href="${ROOT}/servers">Open dashboard</a>
+  <a class="button ghost" href="${SUPPORT}">Join the support server</a></p>`;
+
+/** The panel as an owner sees it, with the defaults Contain ships with. */
+const preview = html`<figure class="window">
+  <div class="window-bar" aria-hidden="true"><i></i><i></i><i></i><span>eduolihez.com/app/contain</span></div>
+  <div class="window-body">
+    <div class="window-side" aria-hidden="true"><b>Birdwatchers</b><span class="here">Overview</span><span>Spam detection</span><span>Alerts</span><span>Repeated kicks</span><span>Hacked moderator accounts</span></div>
+    <ul class="tiles">
+      ${tile("Spam detection", "The same message in 3 channels within 1 minute gets a timeout of 1 hour.", true)}
+      ${tile("Alerts", "Alerts go to #mod-log.")}
+      ${tile("Repeated kicks", "Off. Kicks never turn into a ban.", false)}
+      ${tile("Hacked moderator accounts", "Off. Moderator accounts are not watched.", false)}
+    </ul>
+  </div>
+  <figcaption>An example server with the settings Contain starts with.</figcaption>
+</figure>`;
 
 const avatar = html`<span class="avatar" aria-hidden="true">${mark}</span>`;
 
@@ -72,15 +92,6 @@ const FEATURES: Feature[] = [
         <li><span class="time">3 days ago</span> <strong>Audit log</strong>: member role update</li>
       </ol>`,
   },
-  {
-    title: "Your rules, from the browser",
-    text: "Choose how many channels count as spam, how long a timeout lasts and where alerts go. The server owner keeps the sensitive switches.",
-    state: "This panel",
-    visual: html`<ul class="rules">
-      <li><span>3 channels within 1 minute, 1 hour timeout</span><span class="state on">On</span></li>
-      <li><span>3 kicks within 24 hours end in a ban</span><span class="state off">Off</span></li>
-      <li><span>Lock moderators who act in bulk</span><span class="state off">Off</span></li></ul>`,
-  },
 ];
 
 const STEPS: [string, string][] = [
@@ -98,14 +109,15 @@ const FAQ: [string, Html][] = [
   ["What happens when I log in?", html`Discord tells the panel who you are and which servers you own or administer. ${JOINS} The <a href="${ROOT}/privacy">privacy page</a> has the details.`],
 ];
 
-export function landing(): Response {
+export function landing(user: Session | null): Response {
+  const actions = user ? enter : login;
   return page("Discord security bot for hacked accounts", html`
     <section class="stage"><div class="wrap">
       <div class="pitch">
         <p class="eyebrow">Incident response for Discord</p>
         <h1>Compromised accounts, contained.</h1>
         <p class="lead">When an account in your server is hacked and starts spreading scams, Contain stops it, cleans up and tells your moderators.</p>
-        ${login}
+        ${actions}
         <p class="status">Early development. Invites are not open yet.</p>
       </div>
       ${scene}
@@ -113,9 +125,15 @@ export function landing(): Response {
 
     <section id="features" class="wrap block">
       <h2 class="heading">What it does when an account turns on you</h2>
-      ${FEATURES.map((f) => html`<article class="feature"><div>
-        <p class="chip">${f.state}</p><h3>${f.title}</h3><p>${f.text}</p></div>
-        <div class="mock">${f.visual}</div></article>`)}
+      <div class="bento">${FEATURES.map((f) => html`<article class="feature">
+        <p class="chip">${f.state}</p><h3>${f.title}</h3><p>${f.text}</p>
+        <div class="mock">${f.visual}</div></article>`)}</div>
+    </section>
+
+    <section id="panel" class="wrap block showcase">
+      <h2 class="heading">Your rules, from the browser</h2>
+      <p class="intro">Choose how many channels count as spam, how long a timeout lasts and where alerts go. The server owner keeps the sensitive switches.</p>
+      ${preview}
     </section>
 
     <section id="how" class="band"><div class="wrap block">
@@ -138,8 +156,9 @@ export function landing(): Response {
     <section class="wrap"><div class="closing">
       <h2>Already have Contain in your server?</h2>
       <p>Change how it protects the servers you own or administer.</p>
-      ${login}
+      ${actions}
     </div></section>`, {
+    user,
     layout: "landing",
     canonical: "",
     description: "Contain is a Discord bot that stops scam waves from hacked accounts: it times them out, cleans up and alerts your moderators.",

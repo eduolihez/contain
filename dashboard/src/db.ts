@@ -57,10 +57,15 @@ export async function recentChanges(env: Env, guildId: string): Promise<Change[]
   return rows.results.map((r) => ({ ...r, fields: JSON.parse(r.fields) as Settings }));
 }
 
-export async function addChange(env: Env, guildId: string, actorId: string, fields: Settings): Promise<void> {
-  await env.DB.prepare(
-    "INSERT INTO changes (guild_id, actor_id, fields, status, text, created_at) VALUES (?, ?, ?, 'pending', '', ?)",
-  ).bind(guildId, actorId, JSON.stringify(fields), now()).run();
+/** False when the server already has `max` changes waiting. One statement, so posts can't race past it. */
+export async function addChange(env: Env, guildId: string, actorId: string, fields: Settings, max: number): Promise<boolean> {
+  await expire(env);
+  const inserted = await env.DB.prepare(
+    "INSERT INTO changes (guild_id, actor_id, fields, status, text, created_at) " +
+    "SELECT ?1, ?2, ?3, 'pending', '', ?4 " +
+    "WHERE (SELECT COUNT(*) FROM changes WHERE guild_id = ?1 AND status = 'pending') < ?5",
+  ).bind(guildId, actorId, JSON.stringify(fields), now(), max).run();
+  return inserted.meta.changes > 0;
 }
 
 /** Daily, so nothing outlives its retention when the bot stops syncing. */

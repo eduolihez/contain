@@ -6,6 +6,8 @@ import { html, Html } from "./html";
 
 const ROOT = "/app/contain";
 const MAX_PENDING = 5;
+// The real form is well under 2 KB.
+const MAX_FORM_BYTES = 16 * 1024;
 
 const SECTIONS: [string, string[]][] = [
   ["Spam detection", ["spam_channels", "spam_window_seconds", "timeout_minutes"]],
@@ -101,20 +103,33 @@ export async function server(request: Request, env: Env, id: string): Promise<Re
   return page(guild.name, content, user);
 }
 
+/** The request body as text, or null once it passes MAX_FORM_BYTES. Content-Length can be absent or wrong. */
+async function readForm(request: Request): Promise<string | null> {
+  const decoder = new TextDecoder();
+  let size = 0;
+  let text = "";
+  for await (const chunk of request.body ?? []) {
+    size += chunk.byteLength;
+    if (size > MAX_FORM_BYTES) return null;
+    text += decoder.decode(chunk, { stream: true });
+  }
+  return text + decoder.decode();
+}
+
 export async function save(request: Request, env: Env, id: string): Promise<Response> {
   if (!sameOrigin(request, env)) return new Response("Forbidden", { status: 403 });
   const user = await session(request, env);
   if (!user) return Response.redirect(env.PUBLIC_URL, 303);
   const found = await access(env, user, id);
   if (!found) return forbidden(user);
-  const parsed = parse(new URLSearchParams(await request.text()), found.guild, found.isOwner);
+  const body = await readForm(request);
+  if (body === null) return message("Not saved", "That form is too large.", 413, user);
+  const parsed = parse(new URLSearchParams(body), found.guild, found.isOwner);
   if ("error" in parsed) return message("Not saved", parsed.error, parsed.status, user);
   if (Object.keys(parsed.fields).length > 0) {
-    const pending = (await recentChanges(env, id)).filter((c) => c.status === "pending");
-    if (pending.length >= MAX_PENDING) {
+    if (!(await addChange(env, id, user.userId, parsed.fields, MAX_PENDING))) {
       return message("Not saved", "Contain still has changes waiting. Try again in a minute.", 429, user);
     }
-    await addChange(env, id, user.userId, parsed.fields);
   }
   return Response.redirect(`${env.PUBLIC_URL}/g/${id}`, 303);
 }

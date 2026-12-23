@@ -134,6 +134,22 @@ describe("pages", () => {
     expect(await changeRows()).toHaveLength(5);
   });
 
+  it("never queues more than five, even when posts arrive at once", async () => {
+    await snapshot();
+    const who = await cookie(ADMIN);
+    for (let i = 0; i < 4; i++) await addChange();
+    const all = await Promise.all(Array.from({ length: 5 }, () => post(who, form({ kick_limit: "4" }))));
+    expect(all.map((r) => r.status).sort()).toEqual([303, 429, 429, 429, 429]);
+    expect(await changeRows()).toHaveLength(5);
+  });
+
+  it("refuses an oversized form", async () => {
+    await snapshot();
+    const response = await post(await cookie(ADMIN), form({ kick_limit: "4" }) + "&x=" + "a".repeat(20000));
+    expect(response.status).toBe(413);
+    expect(await changeRows()).toEqual([]);
+  });
+
   it("shows what happened to each change, with the missing permissions", async () => {
     await snapshot({ missing: ["Ban Members"] });
     const id = await addChange();

@@ -13,7 +13,7 @@ const HEADERS = {
 };
 
 export async function route(request: Request, env: Env, fetcher: typeof fetch): Promise<Response> {
-  const path = new URL(request.url).pathname.replace(/^\/app\/contain\/?/, "/");
+  const path = new URL(request.url).pathname.replace(/^\/app\/contain(\/|$)/, "/");
   const is = (method: string, wanted: string) => request.method === method && path === wanted;
 
   if (is("POST", "/api/sync")) return botSync(request, env);

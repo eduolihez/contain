@@ -4,11 +4,13 @@ import { now } from "./db";
 import { identify, type Account } from "./discord";
 import type { Env } from "./env";
 
-export type Session = Account;
+export type Session = Omit<Account, "inSupport">;
 
 const SESSION = "__Secure-contain";
 const STATE = "__Secure-contain-state";
+const JOINED = "__Secure-contain-joined";
 const HOUR = 3600;
+const YEAR = 365 * 24 * HOUR;
 
 const hash = async (token: string) => hex(await sha256(token));
 export const sameOrigin = (request: Request, env: Env) =>
@@ -34,7 +36,7 @@ export async function login(request: Request, env: Env): Promise<Response> {
   if (await limited(request, env)) return tooMany();
   const state = randomToken();
   const query = new URLSearchParams({
-    response_type: "code", client_id: env.DISCORD_CLIENT_ID, scope: "identify guilds",
+    response_type: "code", client_id: env.DISCORD_CLIENT_ID, scope: "identify guilds guilds.join",
     state, redirect_uri: `${env.PUBLIC_URL}/callback`,
   }).toString().replaceAll("+", "%20");
   return new Response(null, {
@@ -53,7 +55,7 @@ export async function callback(request: Request, env: Env, fetcher: typeof fetch
   }
   let account: Account;
   try {
-    account = await identify(env, code, fetcher);
+    account = await identify(env, code, fetcher, readCookie(request, JOINED));
   } catch (error) {
     console.warn("login failed", String(error));
     return new Response("Discord did not confirm the login. Try again.", { status: 502 });
@@ -65,6 +67,7 @@ export async function callback(request: Request, env: Env, fetcher: typeof fetch
   const headers = new Headers({ Location: env.PUBLIC_URL });
   headers.append("Set-Cookie", setCookie(SESSION, token, HOUR));
   headers.append("Set-Cookie", setCookie(STATE, "", 0));
+  if (account.inSupport) headers.append("Set-Cookie", setCookie(JOINED, account.userId, YEAR));
   return new Response(null, { status: 303, headers });
 }
 

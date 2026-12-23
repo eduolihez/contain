@@ -45,7 +45,8 @@ happened afterwards.
 ## Web panel
 
 The same settings can be changed at `eduolihez.com/app/contain` after logging in
-with Discord. The panel is in the code but not online yet.
+with Discord. Logging in also adds you to the Contain
+support server.
 
 It lists the servers you own or administer that Contain is in, and follows the
 `/settings` rules about what only the owner can change. A saved change reaches the
@@ -127,8 +128,10 @@ Each server's settings stay until you change them.
 The web panel keeps a copy of each server's settings, its name, its owner's ID and
 the names of the channels Contain can write in, until the bot leaves. It keeps
 saved changes, with the ID of who made them, for 30 days. A login is kept for an
-hour: your user ID, your username and the IDs of the servers you administer. The
-panel stores no Discord token.
+hour: your user ID, your username and the IDs of the servers you administer.
+Logging in also adds you to the Contain support server, and a cookie with your
+user ID remembers that for a year, so leaving is not undone by logging in again
+from the same browser. The panel stores no Discord token.
 
 Contain Support builds each ticket's HTML copy and downloads its files in
 memory, and never writes either to disk. Both end up only in your ticket log

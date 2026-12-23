@@ -12,6 +12,7 @@ export default defineConfig({
           BOT_API_KEY: "test-bot-key-test-bot-key-test-bot-key",
           DISCORD_CLIENT_ID: "111",
           DISCORD_CLIENT_SECRET: "test-secret",
+          DISCORD_BOT_TOKEN: "test-bot-token",
         },
       },
     })),

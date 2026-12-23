@@ -350,7 +350,8 @@ def actions_for(member, everyone=None):
 
     member.edit = edit
     default_role = NS(permissions=everyone or discord.Permissions.none())
-    guild = NS(owner_id=OWNER, fetch_member=fetch_member, default_role=default_role)
+    guild = NS(owner_id=OWNER, fetch_member=fetch_member, default_role=default_role,
+               me=NS(guild_permissions=discord.Permissions.all()))
     return DiscordActions(NS(get_guild=lambda gid: guild), None), edits
 
 
@@ -482,7 +483,7 @@ def test_the_owner_hears_when_someone_else_moves_the_honeypot(sub, tmp_path, mon
     monkeypatch.setattr(DiscordActions, "server_name", lambda self, gid: "S")
     client = bot.build_client(NS(mod_log_channel_id=None, retention_days=30, panel_url=None))
     command = client._connection._command_tree.get_command("honeypot").get_command(sub)
-    interaction = NS(guild=NS(id=GUILD), user=user(7, admin=True),
+    interaction = NS(guild=NS(id=GUILD, owner_id=OWNER), user=user(7, admin=True),
                      response=NS(defer=nothing), followup=NS(send=nothing))
     asyncio.run(command.callback(interaction))
     assert [u for u, _ in told] == [OWNER]

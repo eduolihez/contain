@@ -173,10 +173,17 @@ def test_the_longest_timeout_stays_under_discords_limit():
     asked = []
 
     class Member:
+        top_role = 1
+        guild_permissions = discord.Permissions.none()
+
         async def timeout(self, length, *, reason):
             asked.append(length)
 
-    guild = NS(get_member=lambda uid: Member())
+    async def fetch_member(uid):
+        return Member()
+
+    guild = NS(owner_id=42, fetch_member=fetch_member,
+               me=NS(top_role=5, guild_permissions=discord.Permissions.all()))
     actions = DiscordActions(NS(get_guild=lambda gid: guild), None)
     asyncio.run(actions.timeout(1, 5, 28 * 24 * 60))
     assert dt.timedelta(days=27, hours=23) < asked[0] < dt.timedelta(days=28)

@@ -184,6 +184,11 @@ def build_client(config: SupportConfig, *, db_path: str = "data/support.db") -> 
     @ticket.command(name="panel", description="Post the ticket panel in this channel.")
     @app_commands.default_permissions(manage_guild=True)
     async def panel(interaction: discord.Interaction) -> None:
+        # Discord ignores default permissions on a subcommand, so it is checked here.
+        if not getattr(getattr(interaction.user, "guild_permissions", None), "manage_guild", False):
+            await interaction.response.send_message(
+                embed=reply("You need Manage Server to post the panel."), ephemeral=True)
+            return
         embed = discord.Embed(
             title="Need help?",
             description=(

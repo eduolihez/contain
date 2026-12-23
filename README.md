@@ -45,7 +45,7 @@ happened afterwards.
 ## Web panel
 
 The same settings can be changed at `eduolihez.com/app/contain` after logging in
-with Discord. The panel is in the code but not online yet.
+with Discord. Logging in also adds you to Contain Support.
 
 It lists the servers you own or administer that Contain is in, and follows the
 `/settings` rules about what only the owner can change. A saved change reaches the

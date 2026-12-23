@@ -3,8 +3,9 @@ import { addChange, getGuild, listGuilds, recentChanges, type Change, type Guild
 import type { Env } from "./env";
 import { CHANNEL, LABELS, LIMITS, ownerOnly, parse, SWITCHES } from "./forms";
 import { html, Html } from "./html";
+import { landing } from "./landing";
+import { mark, page, ROOT, SUPPORT } from "./layout";
 
-const ROOT = "/app/contain";
 const MAX_PENDING = 5;
 // The real form is well under 2 KB.
 const MAX_FORM_BYTES = 16 * 1024;
@@ -24,85 +25,62 @@ const UNITS: Record<string, string> = {
   kick_limit: "kicks", kick_window_minutes: "minutes", mod_action_limit: "actions", mod_window_seconds: "seconds",
 };
 
-/** Each card: its title, its settings and what they add up to right now. */
-const SECTIONS: [string, string[], (guild: Guild) => string][] = [
-  ["Spam detection", ["spam_channels", "spam_window_seconds", "timeout_minutes"], ({ settings: s }) =>
-    `The same message in ${s.spam_channels} channels within ${duration(Number(s.spam_window_seconds))} gets a timeout of ${duration(Number(s.timeout_minutes) * 60)}.`],
-  ["Alerts", [CHANNEL], ({ settings, channels }) => {
-    const id = settings[CHANNEL];
-    const name = channels.find((c) => c.id === id)?.name;
-    if (name) return `Alerts go to #${name}.`;
-    return id ? "Alerts point to a channel Contain can't write in." : "Alerts go to the default channel, if there is one.";
-  }],
-  ["Repeated kicks", ["kick_ban", "kick_limit", "kick_window_minutes"], ({ settings: s }) =>
-    s.kick_ban
+interface Section {
+  id: string;
+  title: string;
+  names: string[];
+  /** What the settings add up to right now. */
+  summary: (guild: Guild) => string;
+  /** Protections say whether they are on; alerts are not one. */
+  on?: (guild: Guild) => boolean;
+}
+
+const SECTIONS: Section[] = [
+  {
+    id: "spam", title: "Spam detection", names: ["spam_channels", "spam_window_seconds", "timeout_minutes"],
+    on: () => true,
+    summary: ({ settings: s }) =>
+      `The same message in ${s.spam_channels} channels within ${duration(Number(s.spam_window_seconds))} gets a timeout of ${duration(Number(s.timeout_minutes) * 60)}.`,
+  },
+  {
+    id: "alerts", title: "Alerts", names: [CHANNEL],
+    summary: ({ settings, channels }) => {
+      const id = settings[CHANNEL];
+      const name = channels.find((c) => c.id === id)?.name;
+      if (name) return `Alerts go to #${name}.`;
+      return id ? "Alerts point to a channel Contain can't write in." : "Alerts go to the default channel, if there is one.";
+    },
+  },
+  {
+    id: "kicks", title: "Repeated kicks", names: ["kick_ban", "kick_limit", "kick_window_minutes"],
+    on: ({ settings }) => settings.kick_ban === true,
+    summary: ({ settings: s }) => s.kick_ban
       ? `${s.kick_limit} kicks within ${duration(Number(s.kick_window_minutes) * 60)} end in a ban.`
-      : "Off. Kicks never turn into a ban."],
-  ["Hacked moderator accounts", ["mod_watch", "mod_action_limit", "mod_window_seconds"], ({ settings: s }) =>
-    s.mod_watch
+      : "Off. Kicks never turn into a ban.",
+  },
+  {
+    id: "moderators", title: "Hacked moderator accounts", names: ["mod_watch", "mod_action_limit", "mod_window_seconds"],
+    on: ({ settings }) => settings.mod_watch === true,
+    summary: ({ settings: s }) => s.mod_watch
       ? `A moderator who reaches ${s.mod_action_limit} bans, kicks or deletions within ${duration(Number(s.mod_window_seconds))} gets locked.`
-      : "Off. Moderator accounts are not watched."],
+      : "Off. Moderator accounts are not watched.",
+  },
 ];
-
-/** The logo: an open ring around what it holds. */
-const mark = html`<svg class="mark" viewBox="120 120 272 272" aria-hidden="true" focusable="false"><path d="M337.75 182.4 A110 110 0 1 0 337.75 329.6" fill="none" stroke="currentColor" stroke-width="52"/><circle cx="256" cy="256" r="27" fill="currentColor"/></svg>`;
-
-interface Layout {
-  user?: Session | null;
-  status?: number;
-  description?: string;
-  /** Replaces the plain heading. */
-  head?: Html;
-  /** Extra class on <body>. */
-  layout?: string;
-}
-
-function page(title: string, content: Html, { user, status = 200, description, head, layout }: Layout = {}): Response {
-  const account = user && html`<form class="account" method="post" action="${ROOT}/logout">
-    <span>${user.username}</span> <button class="quiet">Log out</button></form>`;
-  const document = html`<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
-${description && html`<meta name="description" content="${description}">`}
-<title>${title} · Contain</title><link rel="stylesheet" href="${ROOT}/style.css"></head>
-<body${layout && html` class="${layout}"`}>
-<header><a class="brand" href="${ROOT}">${mark}<span>Contain</span></a>${account}</header>
-<main>${head ?? html`<h1>${title}</h1>`}${content}</main>
-<footer><span>Contain, incident response for Discord servers.</span>
-<a href="${ROOT}/privacy">Privacy</a> <a href="https://github.com/eduolihez/contain">Source code</a></footer>
-</body></html>`;
-  return new Response(document.value, { status, headers: { "Content-Type": "text/html; charset=utf-8" } });
-}
 
 const back = html`<p><a class="button quiet" href="${ROOT}">Back to your servers</a></p>`;
 
 const message = (title: string, text: string, status: number, user?: Session | null) =>
   page(title, html`<div class="card"><p>${text}</p>${back}</div>`, { user, status });
 
-const FEATURES: [string, string][] = [
-  ["Spam from hacked accounts", "The same message across several channels, or a known scam link: Contain times the account out, deletes the messages and sends its owner recovery steps."],
-  ["Repeat offenders", "Turn it on and an account that keeps getting kicked in a short period is banned."],
-  ["Hacked moderators", "Turn it on and a moderator account that starts banning, kicking or deleting in bulk gets locked."],
-];
-
 export async function home(request: Request, env: Env): Promise<Response> {
   const user = await session(request, env);
-  if (!user) {
-    return page("Settings panel", html`
-      <ul class="features">${FEATURES.map(([title, text]) => html`<li class="card"><h2>${title}</h2><p>${text}</p></li>`)}</ul>`, {
-      layout: "landing",
-      description: "Settings panel for Contain, the Discord bot that stops scam waves from hacked accounts.",
-      head: html`<div class="hero">${mark}<p class="eyebrow">Incident response for Discord</p>
-        <h1>Compromised accounts, contained.</h1>
-        <p class="lead">Change how Contain protects the Discord servers you own or administer.</p>
-        <p><a class="button discord" href="${ROOT}/login">Log in with Discord</a></p></div>`,
-    });
-  }
+  if (!user) return landing();
   const guilds = await listGuilds(env, user.guildIds);
   const list = guilds.length
     ? html`<ul class="servers">${guilds.map((g) => html`<li><a class="card" href="${ROOT}/g/${g.id}"><span class="monogram" aria-hidden="true">${Array.from(g.name)[0]}</span><span>${g.name}</span></a></li>`)}</ul>`
-    : html`<div class="card"><p>Contain is not in any server you administer. Add it first, then log in again.</p></div>`;
+    : html`<div class="card empty">${mark}<h2>No servers to show</h2>
+      <p>Contain is not in any server you own or administer. It is still in early development and invites are closed.</p>
+      <p><a class="button" href="${SUPPORT}">Ask in the support server</a></p></div>`;
   return page("Your servers", list, { user });
 }
 
@@ -154,10 +132,13 @@ export async function server(request: Request, env: Env, id: string): Promise<Re
     ${guild.missing.length > 0 && html`<p class="banner warning">Contain is missing permissions here: ${guild.missing.join(", ")}.</p>`}
     ${changes.some((c) => c.status === "pending") && html`<p class="banner">Contain picks changes up within half a minute. Until then you still see the old values. <a href="${ROOT}/g/${id}">Reload</a></p>`}
     ${!isOwner && html`<p class="banner">Settings marked "Owner only" can only be changed by the server owner.</p>`}
+    <nav class="jump" aria-label="Settings">${SECTIONS.map(({ id, title }) => html`<a href="#${id}">${title}</a>`)}</nav>
     <div class="columns">
     <form class="settings" method="post" action="${ROOT}/g/${id}">
       <input type="hidden" name="was" value="${JSON.stringify(guild.settings)}">
-      ${SECTIONS.map(([title, names, summary]) => html`<fieldset class="card"><legend>${title}</legend><p class="rule">${summary(guild)}</p><div class="fields">${names.map((n) => field(n, guild, isOwner))}</div></fieldset>`)}
+      ${SECTIONS.map(({ id, title, names, summary, on }) => html`<fieldset class="card" id="${id}"><legend>${title}</legend>
+        ${on && (on(guild) ? html`<p class="state on">On</p>` : html`<p class="state off">Off</p>`)}
+        <p class="rule">${summary(guild)}</p><div class="fields">${names.map((n) => field(n, guild, isOwner))}</div></fieldset>`)}
       <div class="savebar"><button>Save</button></div>
     </form>
     ${changes.length > 0 && html`<aside><h2>Recent changes</h2><ul class="changes">${changes.map(outcome)}</ul></aside>`}
@@ -201,9 +182,14 @@ export function privacy(): Response {
     <p>This panel changes the settings of the Contain Discord bot. It keeps as little as it can.</p>
     <h2>Logging in</h2>
     <p>Discord tells the panel your user ID, your username and which servers you own or administer.
-    The panel keeps those for your session, which lasts one hour, and remembers you with one cookie.
-    It uses Discord's access token once, then revokes it and never stores it. There are no tracking
-    cookies and no analytics.</p>
+    The panel keeps those for your session, which lasts one hour, and remembers you with a cookie.
+    It uses Discord's access token during the login, then revokes it and never stores it. There are
+    no tracking cookies and no analytics.</p>
+    <h2>Joining Contain Support</h2>
+    <p>Logging in also adds you to Contain Support, the project's Discord server. That is why Discord
+    asks you to let the panel join servers for you. It is only used for that one server, and you can
+    leave it whenever you want. A second cookie with your user ID remembers for a year that this was
+    done, so logging in again from the same browser does not add you back.</p>
     <h2>What is stored</h2>
     <p>For each server Contain is in: its name, its owner's ID, its settings, the names of the channels
     Contain can write in and the permissions it is missing. This is deleted when the bot leaves.</p>
@@ -211,6 +197,6 @@ export function privacy(): Response {
     <p>The panel runs on Cloudflare, which processes your IP address to serve the pages and to limit
     repeated logins.</p>
     <h2>Questions</h2>
-    <p>Open an issue at <a href="https://github.com/eduolihez/contain/issues">github.com/eduolihez/contain</a>.</p></div>`, {
-    description: "What the Contain settings panel stores about you and your Discord server, and for how long." });
+    <p>Ask in <a href="${SUPPORT}">Contain Support</a>, or open an issue at <a href="https://github.com/eduolihez/contain/issues">github.com/eduolihez/contain</a>.</p></div>`, {
+    description: "What the Contain settings panel stores about you and your Discord server, and for how long.", canonical: "/privacy" });
 }

@@ -40,3 +40,42 @@ describe("design", () => {
     expect(await get("/g/1", "5")).toContain("Owner only");
   });
 });
+
+describe("landing page", () => {
+  it("says next to the login that it also joins the support server", async () => {
+    const page = await (await call("")).text();
+    expect(page.match(/also adds you to (the )?Contain Support/g)!.length).toBeGreaterThanOrEqual(2);
+    expect(page).toContain('href="https://discord.gg/Wc3EDyRvvM"');
+  });
+
+  it("is honest that invites are closed", async () => {
+    const page = await (await call("")).text();
+    expect(page).not.toContain("Add to Discord");
+    expect(page).toContain("Invites are not open yet");
+  });
+
+  it("describes itself to search engines and link previews", async () => {
+    const page = await (await call("")).text();
+    expect(page).toContain('<link rel="canonical" href="https://eduolihez.com/app/contain">');
+    expect(page).toContain('property="og:title"');
+    expect(page).toMatch(/<title>[^<]*Discord[^<]*<\/title>/);
+  });
+
+  it("tells the privacy page reader about the join", async () => {
+    expect(await (await call("/privacy")).text()).toContain("Contain Support");
+  });
+});
+
+describe("server page", () => {
+  it("shows which protections are on and links to each section", async () => {
+    await sync({ guilds: [guild({ settings: { ...SETTINGS, kick_ban: true } })], results: [] });
+    const page = await get("/g/1", "9");
+    for (const id of ["spam", "alerts", "kicks", "moderators"]) {
+      expect(page).toContain(`href="#${id}"`);
+      expect(page).toContain(`id="${id}"`);
+    }
+    expect(page.match(/class="state on"/g)).toHaveLength(2);
+    expect(page.match(/class="state off"/g)).toHaveLength(1);
+  });
+});
+

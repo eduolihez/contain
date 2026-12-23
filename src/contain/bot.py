@@ -6,6 +6,7 @@ import hashlib
 import logging
 import time
 from datetime import timedelta
+from functools import partial
 
 import discord
 from discord import app_commands
@@ -27,7 +28,7 @@ from contain.responder import (
 )
 from contain.restore import restore
 from contain.scamdomains import scam_domains_in
-from contain.settings_commands import build_settings_group
+from contain.settings_commands import build_settings_group, can_configure
 from contain.store import Store
 from contain.sync import http_post, safe_sync
 from contain.timeline import Event, build_timeline, incident_events, render
@@ -48,7 +49,11 @@ async def handle_message(
         return None
     watched = settings.mod_watch and (can_moderate or privileged)
     answer = respond_moderator if watched else respond
-    scam = scam_domains_in(content)
+    try:
+        scam = scam_domains_in(content)
+    except Exception:  # noqa: BLE001 - the repeat check must still run
+        log.warning("scam link check failed")  # no details: they could quote the message
+        scam = []
     if scam:
         digest = hashlib.sha256(("scam:" + ",".join(scam)).encode()).hexdigest()
         hit = Hit(guild_id, user_id, digest, (channel_id,), ((channel_id, message_id),),
@@ -93,6 +98,13 @@ async def post(channel, message: Message) -> None:
         except discord.Forbidden:
             log.warning("embed refused, sending text instead")
     await channel.send(message.plain(), allowed_mentions=quiet)
+
+
+def _can_write(channel) -> bool:
+    mine = channel.permissions_for(channel.guild.me)
+    send = (mine.send_messages_in_threads if isinstance(channel, discord.Thread)
+            else mine.send_messages)
+    return mine.view_channel and send
 
 
 def audit_events(entries, *, user_id: int) -> list[Event]:
@@ -157,6 +169,14 @@ DANGEROUS = discord.Permissions(
 LONGEST_TIMEOUT = timedelta(days=28) - timedelta(minutes=1)
 
 
+# How long Contain stops trying something Discord has just refused.
+REFUSED_SECONDS = 60
+
+
+class Refused(Exception):
+    """Contain already knows that Discord would say no, so it doesn't ask."""
+
+
 class DiscordActions:
     def __init__(
         self, client: discord.Client, mod_log_channel_id: int | None, store: Store | None = None,
@@ -164,6 +184,31 @@ class DiscordActions:
         self.client = client
         self.mod_log_channel_id = mod_log_channel_id
         self.store = store
+        self._refused: dict[tuple[str, int], float] = {}  # (action, where) -> until
+
+    async def _ask(self, action: str, where: int, request) -> None:
+        """Discord blocks bots that keep making requests it refuses."""
+        if time.monotonic() < self._refused.get((action, where), 0):
+            raise Refused(action)
+        try:
+            await request()
+        except discord.Forbidden:
+            self._refused[action, where] = time.monotonic() + REFUSED_SECONDS
+            raise
+
+    def _guild_where_i_may(self, guild_id: int, permission: str):
+        guild = self.client.get_guild(guild_id)
+        if guild is None:
+            raise LookupError("server not found")
+        if not getattr(guild.me.guild_permissions, permission):
+            raise Refused(permission)
+        return guild
+
+    async def _member_below_me(self, guild, user_id: int):
+        member = await guild.fetch_member(user_id)
+        if user_id == guild.owner_id or member.top_role >= guild.me.top_role:
+            raise Refused("ranked too high")
+        return member
 
     def server_name(self, guild_id: int) -> str | None:
         guild = self.client.get_guild(guild_id)
@@ -194,31 +239,33 @@ class DiscordActions:
 
     async def remove_roles(self, guild_id: int, user_id: int, role_ids: tuple[int, ...]) -> None:
         """All in one request, so the account is never left with half of them."""
+        self._guild_where_i_may(guild_id, "manage_roles")
         member = await self._fresh_member(guild_id, user_id)
         keep = [r for r in member.roles if not r.is_default() and r.id not in role_ids]
-        await member.edit(roles=keep, reason="Contain: moderator account may be hacked")
+        await self._ask("roles", guild_id, lambda: member.edit(
+            roles=keep, reason="Contain: moderator account may be hacked"))
 
     async def timeout(self, guild_id: int, user_id: int, minutes: int) -> None:
-        guild = self.client.get_guild(guild_id)
-        member = guild and (guild.get_member(user_id) or await guild.fetch_member(user_id))
-        if member is None:
-            raise LookupError("member not found")
+        guild = self._guild_where_i_may(guild_id, "moderate_members")
+        # Fetched, not cached: their roles may have been removed a moment ago.
+        member = await self._member_below_me(guild, user_id)
+        if member.guild_permissions.administrator:
+            raise Refused("administrators cannot be timed out")
         length = min(timedelta(minutes=minutes), LONGEST_TIMEOUT)
-        await member.timeout(length, reason="Contain: compromised account")
+        await self._ask("timeout", guild_id, lambda: member.timeout(
+            length, reason="Contain: compromised account"))
 
     async def kick(self, guild_id: int, user_id: int) -> None:
-        guild = self.client.get_guild(guild_id)
-        member = guild and (guild.get_member(user_id) or await guild.fetch_member(user_id))
-        if member is None:
-            raise LookupError("member not found")
-        await member.kick(reason="Contain: wrote in the honeypot channel")
+        guild = self._guild_where_i_may(guild_id, "kick_members")
+        member = await self._member_below_me(guild, user_id)
+        await self._ask("kick", guild_id, lambda: member.kick(
+            reason="Contain: wrote in the honeypot channel"))
 
     async def ban(self, guild_id: int, user_id: int, reason: str) -> None:
         """Ban by ID: the account may already be out of the server."""
-        guild = self.client.get_guild(guild_id)
-        if guild is None:
-            raise LookupError("server not found")
-        await guild.ban(discord.Object(user_id), reason=reason, delete_message_seconds=0)
+        guild = self._guild_where_i_may(guild_id, "ban_members")
+        await self._ask("ban", guild_id, lambda: guild.ban(
+            discord.Object(user_id), reason=reason, delete_message_seconds=0))
 
     async def can_ban(self, guild_id: int, user_id: int) -> bool:
         return await self._can_remove(guild_id, user_id, "ban_members")
@@ -248,7 +295,11 @@ class DiscordActions:
         channel = self.client.get_channel(channel_id)
         if channel is None:
             raise LookupError("channel not found")
-        await channel.get_partial_message(message_id).delete()
+        mine = channel.permissions_for(channel.guild.me)
+        if not (mine.view_channel and mine.manage_messages):
+            raise Refused("manage_messages")
+        await self._ask("delete", channel_id, lambda: channel.get_partial_message(
+            message_id).delete())
 
     async def dm(self, user_id: int, message: Message) -> None:
         user = self.client.get_user(user_id) or await self.client.fetch_user(user_id)
@@ -277,8 +328,8 @@ class DiscordActions:
         own = self.store.settings(guild_id).mod_log_channel_id if self.store else None
         for channel_id in (own, self.mod_log_channel_id):
             channel = channel_id and self.client.get_channel(channel_id)
-            if channel and channel.guild.id == guild_id:
-                await post(channel, message)
+            if channel and channel.guild.id == guild_id and _can_write(channel):
+                await self._ask("alert", channel_id, partial(post, channel, message))
                 return
         log.warning("no alert channel for this server")
 
@@ -325,12 +376,16 @@ def build_client(config: Config) -> discord.Client:
         await interaction.response.defer(ephemeral=True)
         audit: list[Event] = []
         note = f"Contain keeps incident metadata for {config.retention_days} days."
-        try:
-            entries = [e async for e in interaction.guild.audit_logs(limit=100)]
-            audit = audit_events(entries, user_id=member.id)
-            note += " The audit log reaches back about 45 days."
-        except discord.Forbidden:
-            note += " Audit log unavailable: Contain needs the View Audit Log permission."
+        # Contain can read the audit log; whoever asks must be allowed to as well.
+        if not interaction.user.guild_permissions.view_audit_log:
+            note += " Audit log hidden: you need the View Audit Log permission."
+        else:
+            try:
+                entries = [e async for e in interaction.guild.audit_logs(limit=100)]
+                audit = audit_events(entries, user_id=member.id)
+                note += " The audit log reaches back about 45 days."
+            except discord.Forbidden:
+                note += " Audit log unavailable: Contain needs the View Audit Log permission."
         mine = incident_events(store.list_incidents(interaction.guild.id), user_id=member.id)
         embed = discord.Embed(
             title=f"Incident timeline: {member.display_name}",
@@ -345,10 +400,20 @@ def build_client(config: Config) -> discord.Client:
         default_permissions=discord.Permissions(administrator=True), guild_only=True,
     )
 
+    async def may_change_honeypot(interaction: discord.Interaction) -> bool:
+        if can_configure(interaction.user, interaction.guild):
+            return True
+        await interaction.followup.send(
+            embed=reply("Only the server owner or an administrator can change the honeypot."),
+            ephemeral=True)
+        return False
+
     @honeypot.command(name="set", description="Create the trap channel and post the notice.")
     @app_commands.describe(name="Channel name (default: honeypot)")
     async def honeypot_set(interaction: discord.Interaction, name: str = "honeypot") -> None:
         await interaction.response.defer(ephemeral=True)
+        if not await may_change_honeypot(interaction):
+            return
         try:
             channel = await create_honeypot(interaction.guild, store, name=name)
         except discord.Forbidden:
@@ -365,6 +430,8 @@ def build_client(config: Config) -> discord.Client:
     @honeypot.command(name="off", description="Turn the honeypot off and delete its channel.")
     async def honeypot_off(interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True)
+        if not await may_change_honeypot(interaction):
+            return
         try:
             removed = await remove_honeypot(interaction.guild, store)
         except discord.Forbidden:

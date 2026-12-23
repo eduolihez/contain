@@ -89,7 +89,7 @@ async function serverCard(env: Env, guild: Guild): Promise<Html> {
     <div class="server-head">${monogram(guild.name)}<h2>${guild.name}</h2><a class="button" href="${url}">Manage</a></div>
     ${guild.missing.length > 0 && html`<p class="banner warning">Contain is missing permissions here: ${guild.missing.join(", ")}.</p>`}
     ${overview(guild, url)}
-    <div class="last"><h3>Last change</h3>${last ? html`<ul class="changes">${outcome(last)}</ul>` : html`<p>No changes yet.</p>`}</div></li>`;
+    <div class="last"><h3>Last change</h3>${last ? html`<ul class="changes">${outcome(last, guild)}</ul>` : html`<p>No changes yet.</p>`}</div></li>`;
 }
 
 export async function servers(request: Request, env: Env): Promise<Response> {
@@ -136,8 +136,15 @@ function field(name: string, guild: Guild, isOwner: boolean): Html {
     <small id="${name}-range">${low} to ${high} ${UNITS[name]}</small></div>`;
 }
 
-function outcome(change: Change): Html {
-  const what = Object.entries(change.fields).map(([k, v]) => `${LABELS[k] ?? k}: ${v === true ? "on" : v === false ? "off" : v}`);
+function changeValue(key: string, value: unknown, { channels }: Guild) {
+  if (key !== CHANNEL) return value === true ? "on" : value === false ? "off" : value;
+  if (!value) return "default channel";
+  const name = channels.find((c) => c.id === value)?.name;
+  return name ? `#${name}` : "a channel that is no longer listed";
+}
+
+function outcome(change: Change, guild: Guild): Html {
+  const what = Object.entries(change.fields).map(([k, v]) => `${LABELS[k] ?? k}: ${changeValue(k, v, guild)}`);
   const state = { pending: "Waiting for Contain", applied: "Saved", refused: "Refused", expired: "Contain did not answer" };
   return html`<li class="${change.status}"><strong class="badge">${state[change.status]}</strong> <span>${what.join(", ")}</span>
     ${change.status === "refused" && html`<p class="reason">${change.text}</p>`}</li>`;
@@ -167,7 +174,7 @@ export async function server(request: Request, env: Env, id: string): Promise<Re
           <p class="rule">${summary(guild)}</p><div class="fields">${names.map((n) => field(n, guild, isOwner))}</div></fieldset>`)}
         <div class="savebar"><button>Save</button></div>
       </form>
-      ${changes.length > 0 && html`<aside><h2>Recent changes</h2><ul class="changes">${changes.map(outcome)}</ul></aside>`}
+      ${changes.length > 0 && html`<aside><h2>Recent changes</h2><ul class="changes">${changes.map((change) => outcome(change, guild))}</ul></aside>`}
       </div>
     </div></div>`;
   return page(guild.name, content, { user, layout: "server", head: html`` });

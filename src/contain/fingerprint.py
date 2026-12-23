@@ -40,7 +40,11 @@ def extract_domains(text: str) -> list[str]:
     seen: list[str] = []
     for url in _URL.findall(text):
         # Markdown and punctuation stick to links: "[text](https://bad.tld)", "bad.tld."
-        host = _HOST.match((urlsplit(url).hostname or "").lower())[0]
+        try:
+            hostname = urlsplit(url).hostname or ""
+        except ValueError:  # not a readable address: skip it, keep the other links
+            continue
+        host = _HOST.match(hostname.lower())[0]
         host = host.strip(".").removeprefix("www.")
         if host and host not in seen:
             seen.append(host)

@@ -211,7 +211,8 @@ def test_ban_works_by_id_and_keeps_the_messages():
     async def ban(user, *, reason, delete_message_seconds):
         seen.append((user.id, delete_message_seconds))
 
-    actions = DiscordActions(NS(get_guild=lambda gid: NS(ban=ban)), None)
+    actions = DiscordActions(NS(get_guild=lambda gid: NS(
+        ban=ban, me=NS(guild_permissions=NS(ban_members=True)))), None)
     asyncio.run(actions.ban(9, 1, "why"))
     assert seen == [(1, 0)]
 

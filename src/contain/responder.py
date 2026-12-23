@@ -62,6 +62,11 @@ class Actions(Protocol):
     async def is_bot(self, user_id: int) -> bool: ...
 
 
+def _just_reported(store: Store, account: tuple[int, int, str], now: float) -> bool:
+    last = store.reported.get(account)
+    return last is not None and 0 <= now - last < QUIET_SECONDS
+
+
 def is_exempt(*, is_bot: bool, is_webhook: bool, can_moderate: bool) -> bool:
     return is_bot or is_webhook or can_moderate
 
@@ -83,6 +88,11 @@ async def respond(
         hit.guild_id, hit.user_id, settings.timeout_minutes))
     for channel_id, message_id in hit.message_ids:
         await step("delete", actions.delete_message(channel_id, message_id))
+    account = (hit.guild_id, hit.user_id, "spam")
+    if "timeout" in failed:
+        if _just_reported(store, account, now):
+            return "partial"
+        store.reported[account] = now
     scam = hit.reason == "scam-link"
     build_dm = scam_dm if scam else recovery_dm
     await step("dm", actions.dm(
@@ -149,10 +159,15 @@ async def _spring_trap(
             failed.append(name)
 
     await step("delete", actions.delete_message(channel_id, message_id))
+    account = (guild_id, user_id, "honeypot")
+    # They are still here because removing them failed: try again, without repeating the DM.
+    again = _just_reported(store, account, now)
     server = actions.server_name(guild_id)
-    invite = None if ban else await _way_back(actions, guild_id, user_id, channel_id)
-    message = ban_dm(server, settings) if ban else honeypot_dm(server, invite)
-    await step("dm", actions.dm(user_id, message))  # before the kick: no shared server after
+    invite = None
+    if not again:
+        invite = None if ban else await _way_back(actions, guild_id, user_id, channel_id)
+        message = ban_dm(server, settings) if ban else honeypot_dm(server, invite)
+        await step("dm", actions.dm(user_id, message))  # before the kick: no shared server after
     if ban:
         await step("ban", actions.ban(
             guild_id, user_id, f"Contain: honeypot, {kick_limit(settings)}"))
@@ -161,6 +176,12 @@ async def _spring_trap(
         store.forget_kicks(guild_id, user_id)
     else:
         await step("kick", actions.kick(guild_id, user_id))
+    if not banned and "kick" in failed:
+        if again:
+            return "honeypot-delete"
+        store.reported[account] = now
+    else:
+        store.reported.pop(account, None)
     label = "partial" if failed else "honeypot-ban" if ban else "honeypot-kick"
     hit = Hit(guild_id, user_id, "honeypot", (channel_id,), ((channel_id, message_id),),
               reason="honeypot")
@@ -169,7 +190,7 @@ async def _spring_trap(
         ("delete", "deleted the message"),
         ("dm", "sent them a DM with a one-use invite" if invite else "sent them a DM"),
         ("ban", "banned them") if banned else ("kick", "kicked them"),
-    ) if name not in failed]
+    ) if name not in failed and not (again and name == "dm")]
     notes = [f"They reached the limit of {kick_limit(settings)}."] if ban else []
     try:
         await actions.alert(guild_id, alert(

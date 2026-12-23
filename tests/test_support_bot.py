@@ -16,11 +16,12 @@ from contain_support.bot import (
 from contain_support.config import SupportConfig
 
 
-def member(id=1, roles=(), manage_threads=False):
+def member(id=1, roles=(), manage_threads=False, manage_guild=False):
     return SimpleNamespace(
         id=id,
         roles=[SimpleNamespace(id=r) for r in roles],
-        guild_permissions=SimpleNamespace(manage_threads=manage_threads, administrator=False),
+        guild_permissions=SimpleNamespace(manage_threads=manage_threads, administrator=False,
+                                          manage_guild=manage_guild),
     )
 
 
@@ -80,8 +81,24 @@ def test_command_answers_are_private_embeds(command, args, staff, answer):
     config = SupportConfig(token="t", staff_role_ids=(5,), log_channel_id=None, retention_days=30)
     group = build_client(config, db_path=":memory:").tree.get_command("ticket")
     interaction = SimpleNamespace(
-        user=member(roles=(5,) if staff else ()), channel=SimpleNamespace(id=77),
+        user=member(roles=(5,) if staff else (), manage_guild=command == "panel"), channel=SimpleNamespace(id=77),
         response=SimpleNamespace(send_message=send_message))
     asyncio.run(group.get_command(command).callback(interaction, *args))
     [kw] = sent
     assert kw["ephemeral"] is True and kw["embed"].description == answer
+
+
+def test_posting_the_ticket_panel_needs_manage_server():
+    sent = []
+
+    async def send_message(**kw):
+        sent.append(kw)
+
+    config = SupportConfig(token="t", staff_role_ids=(5,), log_channel_id=None, retention_days=30)
+    group = build_client(config, db_path=":memory:").tree.get_command("ticket")
+    interaction = SimpleNamespace(
+        user=member(roles=(5,)), channel=SimpleNamespace(id=77),
+        response=SimpleNamespace(send_message=send_message))
+    asyncio.run(group.get_command("panel").callback(interaction))
+    [kw] = sent
+    assert kw["ephemeral"] is True and "Manage Server" in kw["embed"].description

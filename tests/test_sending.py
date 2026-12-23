@@ -156,7 +156,7 @@ def test_command_replies_are_private_embeds(path, args, tmp_path, monkeypatch):
     for name in path[1:]:
         command = command.get_command(name)
     asyncio.run(command.callback(
-        NS(guild=NS(id=9), user=NS(id=7), response=NS(defer=nothing), followup=NS(send=send)),
+        NS(guild=NS(id=9, owner_id=7), user=NS(id=7), response=NS(defer=nothing), followup=NS(send=send)),
         *args))
     [kw] = replies
     assert kw["ephemeral"] is True and kw["embed"].description

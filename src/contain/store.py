@@ -75,6 +75,9 @@ class Store:
         self.locked_at: dict[tuple[int, int], float] = {}
         # Accounts the honeypot is dealing with right now.
         self.trapping: set[tuple[int, int]] = set()
+        # Accounts Contain could not stop, and when moderators were last told about them,
+        # per kind of incident: one failing must not silence the other.
+        self.reported: dict[tuple[int, int, str], float] = {}
         self._account_locks: WeakValueDictionary = WeakValueDictionary()
         self._db = sqlite3.connect(path)
         self._db.row_factory = sqlite3.Row

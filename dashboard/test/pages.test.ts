@@ -209,6 +209,8 @@ describe("pages", () => {
   it("escapes server and channel names", async () => {
     const evil = '"><script>alert(1)</script>';
     await sync({ guilds: [guild({ name: evil, channels: [{ id: "77", name: evil }] }), guild({ id: "2" })], results: [] });
+    await env.DB.prepare("INSERT INTO changes (guild_id, actor_id, fields, status, text, created_at) VALUES ('1', '5', ?, 'applied', '', 1)")
+      .bind(JSON.stringify({ mod_log_channel_id: "77" })).run();
     const who = await cookie(ADMIN, ["1", "2"]);
     for (const path of ["/servers", "/g/1"]) {
       const page = await (await get(path, who)).text();

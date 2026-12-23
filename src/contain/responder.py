@@ -62,7 +62,7 @@ class Actions(Protocol):
     async def is_bot(self, user_id: int) -> bool: ...
 
 
-def _just_reported(store: Store, account: tuple[int, int], now: float) -> bool:
+def _just_reported(store: Store, account: tuple[int, int, str], now: float) -> bool:
     last = store.reported.get(account)
     return last is not None and 0 <= now - last < QUIET_SECONDS
 
@@ -88,7 +88,7 @@ async def respond(
         hit.guild_id, hit.user_id, settings.timeout_minutes))
     for channel_id, message_id in hit.message_ids:
         await step("delete", actions.delete_message(channel_id, message_id))
-    account = (hit.guild_id, hit.user_id)
+    account = (hit.guild_id, hit.user_id, "spam")
     if "timeout" in failed:
         if _just_reported(store, account, now):
             return "partial"
@@ -159,7 +159,7 @@ async def _spring_trap(
             failed.append(name)
 
     await step("delete", actions.delete_message(channel_id, message_id))
-    account = (guild_id, user_id)
+    account = (guild_id, user_id, "honeypot")
     # They are still here because removing them failed: try again, without repeating the DM.
     again = _just_reported(store, account, now)
     server = actions.server_name(guild_id)

@@ -225,3 +225,17 @@ def test_the_audit_log_is_shown_only_to_those_who_can_read_it(allowed, tmp_path,
                                 moderate_members=True, view_audit_log=allowed)
     assert done == (["audit"] if allowed else [])
     assert ("ban" in embed.description) is allowed
+
+
+def test_a_failed_timeout_does_not_silence_the_honeypot():
+    a, store = FakeActions(fail={"timeout"}), Store(":memory:")
+    asyncio.run(respond(HIT, actions=a, store=store, now=1.0))
+    assert asyncio.run(respond_honeypot(9, 1, 5, 50, actions=a, store=store, now=2.0)) == "honeypot-kick"
+    assert names(a).count("dm") == 2 and names(a).count("invite") == 1
+
+
+def test_a_failed_honeypot_kick_does_not_silence_the_spam_report():
+    a, store = FakeActions(fail={"kick", "timeout"}), Store(":memory:")
+    spring(a, store, 50, 1.0)
+    asyncio.run(respond(HIT, actions=a, store=store, now=2.0))
+    assert names(a).count("alert") == 2 and len(store.list_incidents(9)) == 1

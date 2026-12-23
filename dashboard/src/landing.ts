@@ -130,7 +130,7 @@ export function landing(): Response {
       <ul class="ticks"><li>Hashes and metadata only</li><li>Deleted after 30 days by default</li><li>No Administrator permission</li><li>No tracking or analytics on this site</li></ul>
     </section>
 
-    <section id="faq" class="wrap block">
+    <section id="faq" class="wrap block faqs">
       <h2 class="heading">Questions</h2>
       <div class="faq">${FAQ.map(([question, answer]) => html`<details><summary>${question}</summary><p>${answer}</p></details>`)}</div>
     </section>

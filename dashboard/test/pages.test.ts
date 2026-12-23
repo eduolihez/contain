@@ -39,11 +39,43 @@ describe("pages", () => {
     expect(response.status).toBe(200);
     expect(await response.text()).toContain('href="/app/contain/login"');
     expect((await get("/g/1")).status).toBe(303);
+    const servers = await get("/servers");
+    expect(servers.status).toBe(303);
+    expect(servers.headers.get("Location")).toBe(BASE);
+  });
+
+  it("shows the front page to someone logged in, with a way into the dashboard", async () => {
+    const text = await (await get("", await cookie(ADMIN))).text();
+    expect(text).toContain("Compromised accounts, contained.");
+    expect(text).toContain('href="/app/contain/servers"');
+    expect(text).toContain("Open dashboard");
+    expect(text).not.toContain("Log in with Discord");
+  });
+
+  it("goes straight to the settings when there is only one server", async () => {
+    await sync({ guilds: [guild()], results: [] });
+    const res = await get("/servers", await cookie(OWNER));
+    expect(res.status).toBe(303);
+    expect(res.headers.get("Location")).toBe(`${BASE}/g/1`);
+  });
+
+  it("sums up each server on the dashboard", async () => {
+    await sync({ guilds: [guild(), guild({ id: "2", name: "Second" })], results: [] });
+    const text = await (await get("/servers", await cookie(OWNER, ["1", "2"]))).text();
+    expect(text).toContain("Spam detection");
+    expect(text).toContain("Repeated kicks");
+    expect(text).toContain('href="/app/contain/g/1"');
+    expect(text).toContain("No changes yet");
+  });
+
+  it("says so when there is no server to show", async () => {
+    const text = await (await get("/servers", await cookie(ADMIN, ["9"]))).text();
+    expect(text).toContain("No servers to show");
   });
 
   it("lists only the servers you administer and Contain is in", async () => {
-    await sync({ guilds: [guild(), guild({ id: "2", name: "Not yours" })], results: [] });
-    const text = await (await get("", await cookie(ADMIN, ["1", "3"]))).text();
+    await sync({ guilds: [guild(), guild({ id: "2", name: "Not yours" }), guild({ id: "3", name: "Also mine" })], results: [] });
+    const text = await (await get("/servers", await cookie(ADMIN, ["1", "3"]))).text();
     expect(text).toContain("Test server");
     expect(text).not.toContain("Not yours");
   });
@@ -163,9 +195,9 @@ describe("pages", () => {
 
   it("escapes server and channel names", async () => {
     const evil = '"><script>alert(1)</script>';
-    await snapshot({ name: evil, channels: [{ id: "77", name: evil }] });
-    const who = await cookie(ADMIN);
-    for (const path of ["", "/g/1"]) {
+    await sync({ guilds: [guild({ name: evil, channels: [{ id: "77", name: evil }] }), guild({ id: "2" })], results: [] });
+    const who = await cookie(ADMIN, ["1", "2"]);
+    for (const path of ["/servers", "/g/1"]) {
       const page = await (await get(path, who)).text();
       expect(page).not.toContain("<script>");
       expect(page).toContain("&quot;&gt;&lt;script&gt;");

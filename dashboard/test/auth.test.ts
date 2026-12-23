@@ -68,7 +68,7 @@ describe("login with Discord", () => {
   it("keeps only owned or admin servers", async () => {
     const { response, cookie } = await logIn();
     expect(response.status).toBe(303);
-    expect(response.headers.get("Location")).toBe(BASE);
+    expect(response.headers.get("Location")).toBe(`${BASE}/servers`);
     expect(await who(cookie)).toEqual({ userId: "5", username: "edu", guildIds: ["1", "2", "4"] });
   });
 

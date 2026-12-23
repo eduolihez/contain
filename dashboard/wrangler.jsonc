@@ -12,7 +12,9 @@
   "vars": {
     "PUBLIC_URL": "https://eduolihez.com/app/contain",
     // Public application id from the Developer Portal; filled in at deploy time.
-    "DISCORD_CLIENT_ID": "1584561743190032386"
+    "DISCORD_CLIENT_ID": "1584561743190032386",
+    // "Contain | Support": people who log in are added to it. Leave DISCORD_BOT_TOKEN unset to turn that off.
+    "SUPPORT_GUILD_ID": "1584540289366753312"
   },
   "d1_databases": [
     {

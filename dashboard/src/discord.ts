@@ -7,10 +7,35 @@ export interface Account {
   userId: string;
   username: string;
   guildIds: string[];
+  /** In Contain Support when this login ended. */
+  inSupport: boolean;
 }
 
-/** Use the code once to learn who this is, then revoke: no Discord token is ever stored. */
-export async function identify(env: Env, code: string, fetcher: typeof fetch): Promise<Account> {
+/** Adding a member takes a bot token of the same application the user logged in to. Never fails the login. */
+async function joinSupport(env: Env, userId: string, token: string, fetcher: typeof fetch): Promise<boolean> {
+  if (!env.DISCORD_BOT_TOKEN) return false;
+  try {
+    const response = await fetcher(`${API}/guilds/${env.SUPPORT_GUILD_ID}/members/${userId}`, {
+      method: "PUT",
+      headers: { Authorization: `Bot ${env.DISCORD_BOT_TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ access_token: token }),
+      signal: AbortSignal.timeout(5000),
+    });
+    // 201: added. 204: already a member.
+    if (!response.ok) console.warn("support join answered", response.status);
+    return response.ok;
+  } catch (error) {
+    console.warn("support join failed", String(error));
+    return false;
+  }
+}
+
+/**
+ * Use the code once to learn who this is and add them to Contain Support, then revoke:
+ * no Discord token is ever stored. `added` is the user this browser already added,
+ * so that someone who leaves the server is not pulled back in.
+ */
+export async function identify(env: Env, code: string, fetcher: typeof fetch, added: string | null): Promise<Account> {
   const client = `Basic ${btoa(`${env.DISCORD_CLIENT_ID}:${env.DISCORD_CLIENT_SECRET}`)}`;
   const form = (path: string, body: Record<string, string>) =>
     fetcher(`${API}${path}`, {
@@ -33,7 +58,10 @@ export async function identify(env: Env, code: string, fetcher: typeof fetch): P
     };
     const user = await read<{ id: string; username: string }>("/users/@me");
     const guilds = await read<{ id: string; owner: boolean; permissions: string }[]>("/users/@me/guilds");
+    const inSupport = added === user.id || guilds.some((g) => g.id === env.SUPPORT_GUILD_ID)
+      || await joinSupport(env, user.id, token, fetcher);
     return {
+      inSupport,
       userId: user.id,
       username: user.username,
       guildIds: guilds.filter((g) => g.owner || (BigInt(g.permissions) & ADMINISTRATOR) !== 0n).map((g) => g.id),

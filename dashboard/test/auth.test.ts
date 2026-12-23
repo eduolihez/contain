@@ -9,14 +9,18 @@ const GUILDS = [
   { id: "4", owner: false, permissions: "2251799813685247" }, // everything, above 2^32
 ];
 
-function discord() {
-  const requests: { url: string; body: string; auth: string }[] = [];
+const SUPPORT = "1584540289366753312";
+const JOIN = `https://discord.com/api/v10/guilds/${SUPPORT}/members/5`;
+
+function discord({ guilds = GUILDS, join = () => new Response(null, { status: 201 }) } = {}) {
+  const requests: { url: string; method: string; body: string; auth: string }[] = [];
   const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
-    requests.push({ url, body: String(init?.body ?? ""), auth: new Headers(init?.headers).get("Authorization") ?? "" });
+    requests.push({ url, method: init?.method ?? "GET", body: String(init?.body ?? ""), auth: new Headers(init?.headers).get("Authorization") ?? "" });
     if (url.endsWith("/oauth2/token")) return Response.json({ access_token: "discord-token" });
     if (url.endsWith("/users/@me")) return Response.json({ id: "5", username: "edu" });
-    if (url.endsWith("/users/@me/guilds")) return Response.json(GUILDS);
+    if (url.endsWith("/users/@me/guilds")) return Response.json(guilds);
+    if (url === JOIN) return join();
     return new Response(null, { status: 200 });
   }) as typeof fetch;
   return { requests, fetcher };
@@ -24,14 +28,16 @@ function discord() {
 
 const cookies = (response: Response) => response.headers.getSetCookie();
 const pair = (cookie: string) => cookie.split(";")[0];
-const callback = (query: string, cookie: string, fetcher: typeof fetch) =>
-  call(`/callback?${query}`, { headers: { Cookie: cookie } }, fetcher);
+const callback = (query: string, cookie: string, fetcher: typeof fetch, ip = "unknown") =>
+  call(`/callback?${query}`, { headers: { Cookie: cookie, "CF-Connecting-IP": ip } }, fetcher);
 
-async function logIn() {
-  const login = await call("/login");
+let visitor = 0; // every login counts against its address, so each one gets its own
+
+async function logIn(fake = discord(), also = "") {
+  const ip = `10.0.0.${++visitor}`;
+  const login = await call("/login", { headers: { "CF-Connecting-IP": ip } });
   const state = new URL(login.headers.get("Location")!).searchParams.get("state")!;
-  const fake = discord();
-  const response = await callback(`code=abc&state=${state}`, pair(cookies(login)[0]), fake.fetcher);
+  const response = await callback(`code=abc&state=${state}`, `${pair(cookies(login)[0])}; ${also}`, fake.fetcher, ip);
   const cookie = pair(cookies(response).find((c) => c.startsWith("__Secure-contain="))!);
   return { response, cookie, requests: fake.requests };
 }
@@ -44,7 +50,7 @@ describe("login with Discord", () => {
     const to = new URL(response.headers.get("Location")!);
     expect(response.status).toBe(302);
     expect(to.origin + to.pathname).toBe("https://discord.com/oauth2/authorize");
-    expect(to.searchParams.get("scope")).toBe("identify guilds");
+    expect(to.searchParams.get("scope")).toBe("identify guilds guilds.join");
     expect(to.searchParams.get("redirect_uri")).toBe(`${BASE}/callback`);
     expect(cookies(response)[0]).toContain(`__Secure-contain-state=${to.searchParams.get("state")}`);
     expect(cookies(response)[0]).toMatch(/Path=\/app\/contain; HttpOnly; Secure; SameSite=Lax; Max-Age=600/);
@@ -97,5 +103,47 @@ describe("login with Discord", () => {
     expect(response.status).toBe(303);
     expect(cookies(response)[0]).toContain("Max-Age=0");
     expect(await who(cookie)).toBeNull();
+  });
+});
+
+describe("joining Contain Support on login", () => {
+  const joinCookie = (response: Response) => cookies(response).find((c) => c.startsWith("__Secure-contain-joined="));
+
+  it("adds the user with Contain's bot token, before revoking theirs", async () => {
+    const { requests, response } = await logIn();
+    const join = requests.findIndex((r) => r.url === JOIN);
+    expect(requests[join]).toMatchObject({ method: "PUT", auth: "Bot test-bot-token" });
+    expect(JSON.parse(requests[join].body)).toEqual({ access_token: "discord-token" });
+    expect(join).toBeLessThan(requests.findIndex((r) => r.url.endsWith("/oauth2/token/revoke")));
+    expect(joinCookie(response)).toContain("__Secure-contain-joined=5;");
+    expect(joinCookie(response)).toContain("Max-Age=31536000");
+  });
+
+  it("does not ask Discord to add someone who is already there", async () => {
+    const member = [...GUILDS, { id: SUPPORT, owner: false, permissions: "0" }];
+    const { requests, response } = await logIn(discord({ guilds: member }));
+    expect(requests.some((r) => r.url === JOIN)).toBe(false);
+    expect(joinCookie(response)).toContain("__Secure-contain-joined=5;");
+  });
+
+  it("does not bring back someone who left", async () => {
+    const { requests } = await logIn(discord(), "__Secure-contain-joined=5");
+    expect(requests.some((r) => r.url === JOIN)).toBe(false);
+  });
+
+  it("still adds a different account on the same browser", async () => {
+    const { requests } = await logIn(discord(), "__Secure-contain-joined=6");
+    expect(requests.some((r) => r.url === JOIN)).toBe(true);
+  });
+
+  it.each([
+    ["Discord refuses", () => new Response(null, { status: 403 })],
+    ["the request fails", (): Response => { throw new Error("timeout"); }],
+  ])("logs in and revokes even when %s", async (_, join) => {
+    const { requests, response, cookie } = await logIn(discord({ join }));
+    expect(response.status).toBe(303);
+    expect(await who(cookie)).not.toBeNull();
+    expect(requests.at(-1)!.url).toContain("/oauth2/token/revoke");
+    expect(joinCookie(response)).toBeUndefined();
   });
 });

@@ -96,12 +96,14 @@ export async function servers(request: Request, env: Env): Promise<Response> {
   const user = await session(request, env);
   if (!user) return Response.redirect(env.PUBLIC_URL, 303);
   const guilds = await listGuilds(env, user.guildIds);
+  // A list of one has nothing to choose from.
+  if (guilds.length === 1) return Response.redirect(`${env.PUBLIC_URL}/g/${guilds[0].id}`, 303);
   const content = guilds.length
     ? html`<ul class="servers">${await Promise.all(guilds.map((g) => serverCard(env, g)))}</ul>`
     : html`<div class="card empty">${mark}<h2>No servers to show</h2>
       <p>Contain is not in any server you own or administer. It is still in early development and invites are closed.</p>
       <p><a class="button" href="${SUPPORT}">Ask in the support server</a></p></div>`;
-  return page("Your servers", content, { user, layout: "app" });
+  return page("Your servers", content, { user, layout: "app", current: "servers" });
 }
 
 /** The server and whether the visitor owns it, or null when it is none of their business. */
@@ -150,7 +152,6 @@ export async function server(request: Request, env: Env, id: string): Promise<Re
   const changes = await recentChanges(env, id);
   const content = html`<div class="shell">
     <div class="side">
-      <p class="crumb"><a href="${ROOT}/servers">Your servers</a></p>
       <div class="server-head">${monogram(guild.name)}<h1>${guild.name}</h1></div>
       <nav class="jump" aria-label="Settings">${SECTIONS.map(({ id, title }) => html`<a href="#${id}">${title}</a>`)}</nav>
     </div>
@@ -158,7 +159,6 @@ export async function server(request: Request, env: Env, id: string): Promise<Re
       ${guild.missing.length > 0 && html`<p class="banner warning">Contain is missing permissions here: ${guild.missing.join(", ")}.</p>`}
       ${changes.some((c) => c.status === "pending") && html`<p class="banner">Contain picks changes up within half a minute. Until then you still see the old values. <a href="${ROOT}/g/${id}">Reload</a></p>`}
       ${!isOwner && html`<p class="banner">Settings marked "Owner only" can only be changed by the server owner.</p>`}
-      ${overview(guild, `${ROOT}/g/${id}`)}
       <div class="columns">
       <form class="settings" method="post" action="${ROOT}/g/${id}">
         <input type="hidden" name="was" value="${JSON.stringify(guild.settings)}">

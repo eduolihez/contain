@@ -174,6 +174,7 @@ details p { margin: 0 0 1.25rem; color: var(--muted); }
 .window-side span { padding: .5rem .75rem; border-radius: .6rem; color: var(--muted); }
 .window-side .here { background: var(--glow); color: var(--text); font-weight: 650; }
 .window .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.topbar nav a[aria-current] { color: inherit; font-weight: 600; }
 .window figcaption { margin: 0; padding: 0 1.5rem 1.25rem; }
 
 /* Protections at a glance */
@@ -219,8 +220,6 @@ details p { margin: 0 0 1.25rem; color: var(--muted); }
 .empty { text-align: center; padding: 2.5rem 1.25rem; }
 .empty .mark { width: 4rem; height: 4rem; margin-bottom: 1rem; }
 
-.crumb { margin: 0 0 .75rem; }
-.crumb a { display: inline-block; padding: .35rem 0; }
 .banner { margin: 0 0 1rem; padding: .85rem 1rem; border: 1px solid var(--line); border-left: 4px solid var(--accent);
   border-radius: .5rem; background: var(--surface); overflow-wrap: anywhere; }
 .banner.warning { border-left-color: var(--warn); }
@@ -275,7 +274,6 @@ input[type=number]:disabled, select:disabled { background: var(--sunken); border
 @media (max-width: 40rem) {
   .steps { grid-template-columns: minmax(0, 1fr); }
   .waves, .window .tiles { grid-template-columns: minmax(0, 1fr); }
-  .panel > .tiles { display: none; }
   .server-head { flex-wrap: wrap; }
   .server-head .button { width: 100%; }
   .wave:nth-child(n+2) p:not(.channel):not(.removed) { display: none; }

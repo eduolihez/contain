@@ -18,6 +18,7 @@ export interface Layout {
   /** Replaces the plain heading. */
   head?: Html;
   /** Extra class on <body>. */
+  current?: "servers";
   layout?: string;
 }
 
@@ -27,7 +28,7 @@ const meta = (title: string, description: string, url: string) => html`<link rel
 <meta property="og:url" content="${url}">`;
 
 export function page(title: string, content: Html, options: Layout = {}): Response {
-  const { user, status = 200, description, canonical, head, layout } = options;
+  const { user, current, status = 200, description, canonical, head, layout } = options;
   const landing = layout === "landing";
   const full = `${title} · Contain`;
   const account = user
@@ -45,7 +46,7 @@ ${description && canonical !== undefined && meta(full, description, `${SITE}${ca
 <a class="skip" href="#content">Skip to content</a>
 <header class="topbar"><div class="wrap"><a class="brand" href="${ROOT}">${mark}<span>Contain</span></a>
 <nav aria-label="Main">${landing && html`<a class="section" href="#features">Features</a><a class="section" href="#how">How it works</a><a class="section" href="#faq">FAQ</a>`}
-<a href="${SUPPORT}">Support</a>${user && html`<a class="button small dash" href="${ROOT}/servers">${landing ? "Open dashboard" : "Your servers"}</a>`}${account}</nav></div></header>
+<a href="${SUPPORT}">Support</a>${user && html`<a ${landing ? html`class="button small dash"` : current === "servers" && html`aria-current="page"`} href="${ROOT}/servers">${landing ? "Open dashboard" : "Your servers"}</a>`}${account}</nav></div></header>
 <main id="content"${!landing && html` class="wrap"`}>${head ?? (!landing && html`<h1>${title}</h1>`)}${content}</main>
 <footer><div class="wrap">
 <div><p class="brand">${mark}<span>Contain</span></p><p>Incident response for Discord servers. Early development.</p></div>

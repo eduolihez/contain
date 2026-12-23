@@ -193,6 +193,19 @@ describe("pages", () => {
     expect(page).toContain("Ban Members");
   });
 
+  it("names the alert channel in the recent changes", async () => {
+    await snapshot();
+    for (const id of ["77", "88", null]) {
+      await env.DB.prepare("INSERT INTO changes (guild_id, actor_id, fields, status, text, created_at) VALUES ('1', '5', ?, 'applied', '', 1)")
+        .bind(JSON.stringify({ mod_log_channel_id: id })).run();
+    }
+    const changes = (await (await get("/g/1", await cookie(ADMIN))).text()).split("Recent changes")[1];
+    expect(changes).toContain(": #mod-log");
+    expect(changes).toContain(": a channel that is no longer listed");
+    expect(changes).toContain(": default channel");
+    expect(changes).not.toMatch(/: (77|88|null)/);
+  });
+
   it("escapes server and channel names", async () => {
     const evil = '"><script>alert(1)</script>';
     await sync({ guilds: [guild({ name: evil, channels: [{ id: "77", name: evil }] }), guild({ id: "2" })], results: [] });

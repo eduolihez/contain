@@ -47,7 +47,7 @@ button:hover, .button:hover { filter: brightness(1.08); }
 .hero .mark { width: 7rem; height: 7rem; animation: settle .7s ease-out both; }
 .eyebrow { margin: 2rem 0 0; color: var(--accent); font-size: .8rem; font-weight: 700; letter-spacing: .18em; text-transform: uppercase; }
 .hero h1 { max-width: 20ch; text-wrap: balance; margin: .75rem 0; font-size: clamp(2.25rem, 8vw, 3.75rem); }
-.lead { max-width: 34rem; margin: 0 0 1rem; color: var(--muted); font-size: 1.15rem; }
+.lead { max-width: 34rem; text-wrap: balance; margin: 0 0 1rem; color: var(--muted); font-size: 1.15rem; }
 @keyframes settle { from { opacity: 0; transform: rotate(-90deg) scale(.85); } }
 .features { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 1rem; margin: 0; padding: 0; list-style: none; }
 .features p { color: var(--muted); }

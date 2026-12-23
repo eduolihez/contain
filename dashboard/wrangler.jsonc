@@ -6,8 +6,8 @@
   "workers_dev": false,
   "preview_urls": false,
   "routes": [
-    { "pattern": "eduolihez.com/app/contain", "zone_name": "eduolihez.com" },
-    { "pattern": "eduolihez.com/app/contain/*", "zone_name": "eduolihez.com" }
+    // The trailing * also takes query strings ("?utm=..."); the router 404s look-alike paths.
+    { "pattern": "eduolihez.com/app/contain*", "zone_name": "eduolihez.com" }
   ],
   "vars": {
     "PUBLIC_URL": "https://eduolihez.com/app/contain",
